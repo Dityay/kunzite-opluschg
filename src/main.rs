@@ -223,6 +223,10 @@ impl ICharger for ChargerBinderService {
         getWirelessDeviated;
         queryWlsPencilInfo;
         getChgOlcConfig;
+        queryRgcpHboostInfo;
+        setCV(cvValue: i32, flag: i32);
+        getDeepSleepClustersSleepWake;
+        getPowerbankInfo(pbType: &str, callName: i32);
     }
 
     fn getBattAuthenticate(&self) -> BinderResult<i32> {
@@ -468,6 +472,14 @@ impl ICharger for ChargerBinderService {
 
 fn main() -> anyhow::Result<()> {
     init_logging();
+
+    // Development aid: print one raw snapshot from the local sysfs and exit.
+    if std::env::args().any(|arg| arg == "--dump") {
+        let adapter = Adapter::new();
+        println!("{}", adapter.charger_info_json.lock());
+        println!("{}", adapter.soh_debug_info.lock());
+        return Ok(());
+    }
 
     tracing::info!("Charger HAL adapter starting, service: {}", SERVICE_NAME);
 

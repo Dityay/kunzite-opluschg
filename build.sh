@@ -47,7 +47,7 @@ else
     "$CARGO_BIN" build --target aarch64-linux-android
     BIN="target/aarch64-linux-android/debug/vendor-oplus-hardware-charger-service"
 fi
-OUT_BIN="$(dirname "$BIN")/vendor.oplus.hardware.charger-V3-service"
+OUT_BIN="$(dirname "$BIN")/vendor.oplus.hardware.charger-V10-service"
 DIST_DIR="$SCRIPT_DIR/dist"
 
 if [ "$PROFILE" = "release" ]; then
@@ -56,15 +56,15 @@ if [ "$PROFILE" = "release" ]; then
 fi
 cp "$BIN" "$OUT_BIN"
 mkdir -p "$DIST_DIR"
-cp "$OUT_BIN" "$DIST_DIR/vendor.oplus.hardware.charger-V3-service"
-cp "$SCRIPT_DIR/vendor.oplus.hardware.charger-V3-service.rc" "$DIST_DIR/vendor.oplus.hardware.charger-V3-service.rc"
+cp "$OUT_BIN" "$DIST_DIR/vendor.oplus.hardware.charger-V10-service"
+cp "$SCRIPT_DIR/vendor.oplus.hardware.charger-V10-service.rc" "$DIST_DIR/vendor.oplus.hardware.charger-V10-service.rc"
 cp "$SCRIPT_DIR/manifest_oplus_charger_aidl.xml" "$DIST_DIR/manifest_oplus_charger_aidl.xml"
-chmod 0755 "$DIST_DIR/vendor.oplus.hardware.charger-V3-service"
+chmod 0755 "$DIST_DIR/vendor.oplus.hardware.charger-V10-service"
 (
     cd "$DIST_DIR"
     sha256sum \
-        vendor.oplus.hardware.charger-V3-service \
-        vendor.oplus.hardware.charger-V3-service.rc \
+        vendor.oplus.hardware.charger-V10-service \
+        vendor.oplus.hardware.charger-V10-service.rc \
         manifest_oplus_charger_aidl.xml > SHA256SUMS
 )
 
@@ -73,14 +73,14 @@ ls -lh "$BIN"
 file "$BIN"
 echo "==> ROM replacement: $OUT_BIN"
 ls -lh "$OUT_BIN"
-echo "==> Soong prebuilt: $DIST_DIR/vendor.oplus.hardware.charger-V3-service"
+echo "==> Soong prebuilt: $DIST_DIR/vendor.oplus.hardware.charger-V10-service"
 
 ODM_DIR="$SCRIPT_DIR/odm"
 mkdir -p "$ODM_DIR/bin/hw" "$ODM_DIR/etc/init" "$ODM_DIR/etc/vintf/manifest"
-cp "$DIST_DIR/vendor.oplus.hardware.charger-V3-service" "$ODM_DIR/bin/hw/vendor.oplus.hardware.charger-V3-service"
-cp "$DIST_DIR/vendor.oplus.hardware.charger-V3-service.rc" "$ODM_DIR/etc/init/vendor.oplus.hardware.charger-V3-service.rc"
+cp "$DIST_DIR/vendor.oplus.hardware.charger-V10-service" "$ODM_DIR/bin/hw/vendor.oplus.hardware.charger-V10-service"
+cp "$DIST_DIR/vendor.oplus.hardware.charger-V10-service.rc" "$ODM_DIR/etc/init/vendor.oplus.hardware.charger-V10-service.rc"
 cp "$DIST_DIR/manifest_oplus_charger_aidl.xml" "$ODM_DIR/etc/vintf/manifest/manifest_oplus_charger_aidl.xml"
-chmod 0755 "$ODM_DIR/bin/hw/vendor.oplus.hardware.charger-V3-service"
+chmod 0755 "$ODM_DIR/bin/hw/vendor.oplus.hardware.charger-V10-service"
 
 echo "==> odm/ layout: $ODM_DIR"
 find "$ODM_DIR" -type f -exec ls -lh {} \;

@@ -143,14 +143,6 @@ fn parse_plus_ints(value: &str) -> Vec<i32> {
         .filter_map(|part| part.trim().parse::<i32>().ok())
         .collect()
 }
-fn restricted_charge_control_value(max_value: i32) -> String {
-    if max_value > 1 {
-        (max_value - 1).to_string()
-    } else {
-        CHARGE_CONTROL_LIMIT_RESTRICTED_FALLBACK.to_string()
-    }
-}
-
 fn is_data_port_usb_type(value: &str) -> bool {
     matches!(
         value.trim().to_ascii_uppercase().as_str(),
@@ -236,165 +228,108 @@ fn monitor_power_supply_uevents(adapter: Weak<Adapter>) -> io::Result<()> {
 
 const PSY_BATTERY: &str = "/sys/class/power_supply/battery";
 const PSY_USB: &str = "/sys/class/power_supply/usb";
-const PSY_AC: &str = "/sys/class/power_supply/ac";
+// kunzite has no separate "ac" supply - wired charger presence is the usb
+// supply online state.
+const PSY_AC: &str = "/sys/class/power_supply/usb";
 const PSY_WIRELESS: &str = "/sys/class/power_supply/wireless";
+// No dedicated charge-pump / dc supplies on kunzite.
 const PSY_CP: &str = "/sys/class/power_supply/cp";
 const PSY_DC: &str = "/sys/class/power_supply/dc";
 const QCOM_BATT: &str = "/sys/class/qcom-battery";
 
 const PD_VERIFIED_PATHS: &[&str] = &[
+    // kunzite spells this node "pd_verifed" (sic).
     "/sys/class/qcom-battery/pd_verifed",
     "/sys/class/power_supply/usb/pd_authentication",
-    "/sys/class/subpmic-battery/pd_verifed",
-    "/sys/class/Charging_Adapter/pd_adapter/usbpd_verifed",
 ];
-const QUICK_CHG_TYPE_PATHS: &[&str] = &[
-    "/sys/class/qcom-battery/quick_charge_type",
-    "/sys/class/power_supply/usb/quick_charge_type",
-    "/sys/class/power_supply/battery/quick_charge_type",
-];
+const QUICK_CHG_TYPE_PATHS: &[&str] = &["/sys/class/qcom-battery/quick_charge_type"];
 const QCOM_REAL_TYPE_PATHS: &[&str] = &[
     "/sys/class/qcom-battery/real_type",
-    "/sys/class/power_supply/usb/real_type",
     "/sys/class/qcom-battery/usb_real_type",
 ];
 const PC_PORT_ONLINE_PATHS: &[&str] = &[
+    // Not exposed on kunzite; data-port detection falls back to usb type.
     "/sys/class/power_supply/battery/pc_port_online",
     "/sys/class/power_supply/usb/pc_port_online",
     "/sys/class/qcom-battery/pc_port_online",
 ];
-const USB_CURRENT_NOW_PATHS: &[&str] = &[
-    "/sys/class/power_supply/usb/current_now",
-    "/sys/class/power_supply/usb/input_current_now",
-];
-const USB_CONNECTOR_TEMP_PATHS: &[&str] = &[
-    "/sys/class/qcom-battery/connector_temp",
-    "/sys/class/power_supply/usb/usb_temp",
-];
-const CP_BUS_VOLTAGE_PATHS: &[&str] = &["/sys/class/qcom-battery/bq2597x_bus_voltage"];
-const CP_BUS_CURRENT_PATHS: &[&str] = &["/sys/class/qcom-battery/bq2597x_bus_current"];
-const CP_ONLINE_PATHS: &[&str] = &[
-    "/sys/class/power_supply/cp/online",
-    "/sys/class/qcom-battery/bq2597x_chip_ok",
-    "/sys/class/qcom-battery/master_smb1396_online",
-    "/sys/class/qcom-battery/slave_smb1396_online",
-];
+const USB_CURRENT_NOW_PATHS: &[&str] = &["/sys/class/power_supply/usb/current_now"];
+const USB_CONNECTOR_TEMP_PATHS: &[&str] = &["/sys/class/power_supply/usb/temp"];
+const CP_BUS_VOLTAGE_PATHS: &[&str] = &[];
+const CP_BUS_CURRENT_PATHS: &[&str] = &["/sys/class/qcom-battery/cp_bus_current"];
+const CP_ONLINE_PATHS: &[&str] = &[];
+
 const FG_FCC_PATHS: &[&str] = &[
-    "/sys/class/power_supply/battery/batt_fcc",
-    "/sys/class/qcom-battery/fg1_fcc",
     "/sys/class/power_supply/battery/charge_full",
+    "/sys/class/qcom-battery/fg1_fcc",
 ];
 const CHARGE_FULL_DESIGN_PATHS: &[&str] = &[
     "/sys/class/power_supply/battery/charge_full_design",
     "/sys/class/qcom-battery/fg1_design_capacity",
-    "/sys/class/qcom-battery/fg2_design_capacity",
 ];
 const FG_RM_PATHS: &[&str] = &[
-    "/sys/class/power_supply/battery/batt_rm",
     "/sys/class/qcom-battery/fg1_rm",
     "/sys/class/power_supply/battery/charge_counter",
 ];
 const CHARGE_COUNTER_PATHS: &[&str] = &["/sys/class/power_supply/battery/charge_counter"];
-const FG_RSOC: &str = "/sys/class/qcom-battery/fg1_rsoc";
-const BATTERY_CAPACITY_PATHS: &[&str] = &["/sys/class/power_supply/battery/capacity", FG_RSOC];
+// No fg1_rsoc node on kunzite; capacity is the remaining-state-of-charge source.
+const FG_RSOC: &str = "/sys/class/power_supply/battery/capacity";
+const BATTERY_CAPACITY_PATHS: &[&str] = &["/sys/class/power_supply/battery/capacity"];
 const FG_CYCLE_PATHS: &[&str] = &[
-    "/sys/class/qcom-battery/fg1_cycle",
     "/sys/class/power_supply/battery/cycle_count",
+    "/sys/class/qcom-battery/fg1_cycle",
 ];
 const FG_SOH_PATHS: &[&str] = &[
     "/sys/class/qcom-battery/fg1_soh",
     "/sys/class/qcom-battery/soh",
-    "/sys/class/power_supply/bms/soh",
+    "/sys/class/qcom-battery/soh_new",
 ];
 const FG_QMAX_PATHS: &[&str] = &[
     "/sys/class/qcom-battery/fg1_qmax",
     "/sys/class/power_supply/battery/qmax",
 ];
 const BATTERY_TYPE_PATHS: &[&str] = &[
-    "/sys/class/power_supply/battery/battery_type",
+    "/sys/class/qcom-battery/battery_type",
     "/sys/class/power_supply/battery/technology",
 ];
 const INPUT_CURRENT_MAX_PATHS: &[&str] = &[
-    "/sys/class/qcom-battery/fg1_current_max",
-    "/sys/class/qcom-battery/constant_power",
-    "/sys/class/power_supply/usb_main/constant_charge_current_max",
     "/sys/class/power_supply/usb/current_max",
-    "/sys/class/power_supply/usb_main/input_current_max",
+    "/sys/class/power_supply/usb/input_current_limit",
     // restrict_cur is a static limit/threshold (AICL/thermal restrict),
-    // not the actual charging current. On some qpnp-smb5 platforms
-    // (Redmi 9T and similar) this node is always present with the same
-    // value regardless of whether charging is active, so it must not
-    // rank above the live "current_max"/"input_current_settled" nodes -
-    // otherwise the power calculation gets permanently stuck on this value.
+    // not the actual charging current, so it must rank below the live
+    // usb current_max node - otherwise the power calculation can get
+    // stuck on this value when no charger is negotiating.
     "/sys/class/qcom-battery/restrict_cur",
 ];
 
-// "Settled" nodes reflect what the PMIC has actually negotiated with the
-// adapter right now (0 when idle, a live value while charging) - this is
-// the most reliable source for computing real charging power on qpnp-smb5.
-const INPUT_CURRENT_SETTLED_PATHS: &[&str] = &[
-    "/sys/class/power_supply/main/input_current_settled",
-    "/sys/class/power_supply/usb/input_current_settled",
-];
-const INPUT_VOLTAGE_SETTLED_PATHS: &[&str] = &[
-    "/sys/class/power_supply/main/input_voltage_settled",
-    "/sys/class/power_supply/usb/input_voltage_settled",
-];
+// "Settled" nodes are not exposed on kunzite; the usb supply current/voltage
+// are the live negotiated values, so keep these lists empty.
+const INPUT_CURRENT_SETTLED_PATHS: &[&str] = &[];
+const INPUT_VOLTAGE_SETTLED_PATHS: &[&str] = &[];
 const ADAPTER_POWER_PATHS: &[&str] = &[
     "/sys/class/qcom-battery/apdo_max",
     "/sys/class/qcom-battery/power_max",
-    "/sys/class/power_supply/usb/apdo_max",
-    "/sys/class/power_supply/usb/power_max",
-    "/sys/class/qcom-battery/referance_power",
 ];
 const REMAINING_TIME_PATHS: &[&str] = &[
-    "/sys/class/qcom-battery/remaining_time",
     "/sys/class/power_supply/battery/time_to_full_now",
+    "/sys/class/power_supply/battery/time_to_full_avg",
+    "/sys/class/qcom-battery/remaining_time",
 ];
-const FASTCHG_MODE_PATHS: &[&str] = &[
-    "/sys/class/qcom-battery/fastchg_mode",
-    "/sys/class/power_supply/bms/fastcharge_mode",
-];
+const FASTCHG_MODE_PATHS: &[&str] = &["/sys/class/qcom-battery/fast_chg_mode"];
 const SHORT_CIRCUIT_HEALTHY: i32 = 1;
-const CHARGE_CONTROL_LIMIT_PATHS: &[&str] = &[
-    "/sys/class/power_supply/battery/charge_control_limit",
-    "/sys/class/qcom-battery/charge_control_limit",
-];
-const CHARGE_CONTROL_LIMIT_MAX_PATHS: &[&str] = &[
-    "/sys/class/power_supply/battery/charge_control_limit_max",
-    "/sys/class/qcom-battery/charge_control_limit_max",
-];
-const COOL_MODE_PATHS: &[&str] = &[
-    "/sys/class/power_supply/main/cool_mode",
-    "/sys/class/qcom-battery/cool_mode",
-];
-const COOL_DOWN_PATHS: &[&str] = &["/sys/class/power_supply/battery/cool_down"];
-const CHARGE_STOP_THRESHOLD_PATHS: &[&str] = &[
-    "/sys/class/power_supply/battery/charge_limit",
-    "/sys/class/qcom-battery/charge_limit",
-    "/sys/class/power_supply/battery/charge_control_end_threshold",
-    "/sys/class/power_supply/battery/charge_stop_threshold",
-];
-const CHARGE_LIMIT_STATE_PATHS: &[&str] = &[
-    "/sys/class/power_supply/battery/smart_chg",
-    "/sys/class/qcom-battery/smart_chg",
-    "/sys/class/power_supply/battery/night_charging",
-    "/sys/class/qcom-battery/night_charging",
-];
-const INPUT_SUSPEND_PATHS: &[&str] = &[
-    "/sys/class/power_supply/battery/input_suspend",
-    "/sys/class/qcom-battery/input_suspend",
-];
-const BYPASS_STATUS_PATHS: &[&str] = &[
-    "/sys/class/power_supply/battery/bypass_charging",
-    "/sys/class/qcom-battery/bypass_charging",
-    "/sys/class/power_supply/battery/bypass_charge",
-    "/sys/class/qcom-battery/bypass_charge",
-    "/sys/class/power_supply/battery/charge_bypass",
-    "/sys/class/qcom-battery/charge_bypass",
-];
-const CHARGE_CONTROL_LIMIT_RESTRICTED_FALLBACK: i32 = 15;
-const CHARGE_CONTROL_LIMIT_RELEASED: &str = "0";
+// charge_control_limit is a current-limit level on this kernel (0-15), not
+// a charge stop percentage. Charge limiting is done through
+// charge_control_end_threshold instead.
+const CHARGE_STOP_THRESHOLD_PATHS: &[&str] =
+    &["/sys/class/power_supply/battery/charge_control_end_threshold"];
+// The charge limit switch state is tracked in memory on kunzite; there is no
+// matching kernel node that only toggles the limit without side effects.
+const CHARGE_LIMIT_STATE_PATHS: &[&str] = &[];
+const INPUT_SUSPEND_PATHS: &[&str] = &["/sys/class/qcom-battery/input_suspend"];
+// No bypass-charging node on kunzite; bypass is emulated by pausing charging
+// through charge_control_end_threshold (see apply_charge_control_limit).
+const BYPASS_STATUS_PATHS: &[&str] = &[];
+const CHARGE_CONTROL_LIMIT_RELEASED: i32 = 0;
 const CHARGE_LIMIT_HYSTERESIS_PERCENT: i32 = 1;
 const POWER_RECHECK_MIN_W: i32 = 30;
 const POWER_RECHECK_MAX_W: i32 = 35;
@@ -415,7 +350,7 @@ const SYNTHETIC_DECIMAL_MAX_STEP_CENTI: i32 = 3;
 const CP_MASTER_IIN: &str = "/sys/class/qcom-battery/master_smb1396_iin";
 const CP_SLAVE_IIN: &str = "/sys/class/qcom-battery/slave_smb1396_iin";
 const TYPEC_MODE: &str = "/sys/class/qcom-battery/typec_mode";
-const CC_ORIENTATION: &str = "/sys/class/qcom-battery/cc_orientation";
+const CC_ORIENTATION: &str = "/sys/class/qcom-battery/typec_cc_orientation";
 const CURRENT_STATE: &str = "/sys/class/qcom-battery/current_state";
 const SPORT_MODE: &str = "/sys/class/qcom-battery/sport_mode";
 const WIRELESS_TYPE: &str = "/sys/class/qcom-battery/wireless_type";
@@ -426,22 +361,21 @@ const RESTRICT_CHG: &str = "/sys/class/qcom-battery/restrict_chg";
 const BATT_SN_PATHS: &[&str] = &[
     "/sys/class/power_supply/battery/battery_sn",
     "/sys/class/qcom-battery/batt_sn",
+    "/sys/class/qcom-battery/soh_sn",
     "/sys/class/power_supply/bms/serial_number",
     "/sys/class/power_supply/battery/serial_number",
 ];
 const BATT_CONT_ONLINE: &str = "/sys/class/qcom-battery/battcont_online";
 const FG_AI: &str = "/sys/class/qcom-battery/fg1_ai";
-const FG_AVG_CURRENT: &str = "/sys/class/qcom-battery/fg1_avg_current";
+const FG_AVG_CURRENT: &str = "/sys/class/power_supply/battery/current_avg";
 const FG_VENDOR: &str = "/sys/class/qcom-battery/fg_vendor";
+// soc_decimal on kunzite reports only the fractional part (e.g. 76 = .76%),
+// which normalize_decimal_seed_offset() resolves against the integer capacity.
 const UI_SOC_DECIMAL_PATHS: &[&str] = &[
-    "/proc/ui_soc_decimal",
-    "/sys/class/power_supply/bms/soc_decimal",
     "/sys/class/qcom-battery/soc_decimal",
+    "/proc/ui_soc_decimal",
 ];
-const UI_SOC_DECIMAL_RATE_PATHS: &[&str] = &[
-    "/sys/class/power_supply/bms/soc_decimal_rate",
-    "/sys/class/qcom-battery/soc_decimal_rate",
-];
+const UI_SOC_DECIMAL_RATE_PATHS: &[&str] = &["/sys/class/qcom-battery/soc_decimal_rate"];
 const FG_CELL1_VOL: &str = "/sys/class/qcom-battery/fg1_cell1_vol";
 const FG_CELL2_VOL: &str = "/sys/class/qcom-battery/fg1_cell2_vol";
 const FG_CELL1_RASCALE: &str = "/sys/class/qcom-battery/fg1_cell1_rascale";
@@ -1086,6 +1020,11 @@ impl Adapter {
         }
 
         info.cp_online = read_int_any(CP_ONLINE_PATHS);
+        // kunzite exposes no cp power supply; elevated VBUS means the
+        // charge-pump / high-voltage path is active.
+        if info.cp_online == 0 && info.usb_online != 0 && info.usb_voltage_now >= 8_000_000 {
+            info.cp_online = 1;
+        }
         info.cp_status = read_string(&format!("{}/status", PSY_CP));
         info.cp_master_iin = read_int(CP_MASTER_IIN);
         info.cp_slave_iin = read_int(CP_SLAVE_IIN);
@@ -1594,25 +1533,24 @@ impl Adapter {
     }
 
     fn normalize_decimal_seed_offset(raw: i32, capacity: i32) -> Option<i32> {
-        if raw <= 0 {
+        if raw < 0 {
             return None;
         }
 
         let capacity = capacity.clamp(0, 100);
         let base = capacity * 100;
-        let normalized = if raw <= 100 {
-            raw * 100
-        } else if raw <= 10000 {
+        // kunzite's qcom-battery/soc_decimal holds only the fractional part
+        // (76 = .76%), while other kernels report capacity*100 + fraction.
+        let offset = if raw <= 100 {
             raw
+        } else if raw <= 10000 {
+            raw - base
         } else {
-            raw / 100
+            raw / 100 - base
         };
-        let offset = normalized - base;
-        if (SYNTHETIC_DECIMAL_MIN_CENTI..=SYNTHETIC_DECIMAL_MAX_CENTI).contains(&offset) {
-            Some(offset)
-        } else {
-            None
-        }
+        (SYNTHETIC_DECIMAL_MIN_CENTI..=SYNTHETIC_DECIMAL_MAX_CENTI)
+            .contains(&offset)
+            .then_some(offset)
     }
 
     fn next_synthetic_decimal_seed(
@@ -2170,17 +2108,18 @@ impl Adapter {
         }
     }
     fn apply_charge_control_limit(&self, restrict: bool) {
-        let restricted_value;
-        let value = if restrict {
-            restricted_value =
-                restricted_charge_control_value(read_int_any(CHARGE_CONTROL_LIMIT_MAX_PATHS));
-            restricted_value.as_str()
+        // kunzite pauses charging through charge_control_end_threshold:
+        // 0 means "no limit", 1..=100 is the level at which charging stops.
+        let threshold = if restrict {
+            if self.bypass_should_restrict() {
+                self.info.lock().battery_capacity.clamp(1, 100)
+            } else {
+                self.charge_limit_target().unwrap_or(90).clamp(1, 100)
+            }
         } else {
             CHARGE_CONTROL_LIMIT_RELEASED
         };
-        write_string_any(CHARGE_CONTROL_LIMIT_PATHS, value);
-        write_string_any(COOL_MODE_PATHS, if restrict { "1" } else { "0" });
-        write_string_any(COOL_DOWN_PATHS, if restrict { "1" } else { "0" });
+        write_string_any(CHARGE_STOP_THRESHOLD_PATHS, &threshold.to_string());
     }
     pub fn get_battery_authenticate(&self) -> i32 {
         1
@@ -2724,9 +2663,15 @@ mod tests {
     }
 
     #[test]
-    fn restricted_charge_control_uses_max_minus_one() {
-        assert_eq!(super::restricted_charge_control_value(16), "15");
-        assert_eq!(super::restricted_charge_control_value(2), "1");
-        assert_eq!(super::restricted_charge_control_value(0), "15");
+    fn fractional_soc_decimal_is_relative_to_capacity() {
+        // kunzite reports only the fraction (76 = 41.76% at 41% capacity).
+        assert_eq!(Adapter::normalize_decimal_seed_offset(76, 41), Some(76));
+        assert_eq!(Adapter::normalize_decimal_seed_offset(4176, 41), Some(76));
+        assert_eq!(
+            Adapter::normalize_decimal_seed_offset(417_600, 41),
+            Some(76)
+        );
+        assert_eq!(Adapter::normalize_decimal_seed_offset(0, 41), None);
+        assert_eq!(Adapter::normalize_decimal_seed_offset(100, 41), None);
     }
 }

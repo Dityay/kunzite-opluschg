@@ -7,7 +7,7 @@
 /dist/
 
 # Locally built or downloaded device binaries
-/vendor.oplus.hardware.charger-V3-service-sdk*
+/vendor.oplus.hardware.charger-V10-service-sdk*
 *.apk
 *.img
 *.zip

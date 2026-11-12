@@ -1,4 +1,4 @@
-service vendor.oplus-charger-hal /odm/bin/hw/vendor.oplus.hardware.charger-V3-service
+service oplus_charger_hal_service /odm/bin/hw/vendor.oplus.hardware.charger-V10-service
     class hal
     user root
     group root system

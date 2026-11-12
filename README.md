@@ -1,71 +1,129 @@
-# OPlus Charger HAL Adapter for Lime (Redmi 9T)
+# OPlus Charger HAL Adapter for OnePlus CPH2769 (kunzite)
 
-Rust/NDK implementation of the native `ICharger` HAL for Lime
-running ColorOS. It reads standard `power_supply` and Xiaomi `qcom-battery`
-sysfs nodes and exposes:
+Rust/NDK implementation of the native `ICharger` HAL, adapted from the
+Redmi 9T ("lime") build to the OnePlus CPH2769 running ColorOS/OOS 17.
+
+It reads the standard `power_supply` nodes plus the Xiaomi-style
+`qcom-battery` class exposed by the kunzite kernel and serves:
 
 ```text
-vendor.oplus.hardware.charger.ICharger/default
+vendor.oplus.hardware.charger.ICharger/default   (AIDL interface version 12)
 ```
 
-This is a ROM integration component, not an APK.
+This is a ROM/root integration component, not an APK.
 
 > [!WARNING]
-> This service runs as root and writes device-specific charging nodes. Test it
-> only on a recoverable device with a complete backup. Incorrect integration
-> can break charging, boot, or battery reporting.
+> This service runs as root and writes charging control nodes. Test it only on
+> a recoverable device with a complete backup. Incorrect integration can break
+> charging, boot, or battery reporting.
+
+## Device layout (checked over adb)
+
+The original project targeted `lime` (Redmi 9T). On kunzite the layout is
+different. Everything below was verified on the connected device:
+
+| Purpose | Node used |
+| --- | --- |
+| Battery status/capacity/temp | `/sys/class/power_supply/battery/{status,capacity,temp}` |
+| Battery pack current/voltage | `/sys/class/power_supply/battery/{current_now,voltage_now}` |
+| Pack capacity / design | `battery/{charge_full,charge_full_design,charge_counter}` |
+| Cycle count | `battery/cycle_count` |
+| USB input | `/sys/class/power_supply/usb/{online,type,current_max,current_now,voltage_now,temp}` |
+| Wireless | `/sys/class/power_supply/wireless/online` |
+| USB real type / PD / QC | `/sys/class/qcom-battery/{real_type,usb_real_type,pd_verifed,quick_charge_type}` |
+| Fast-charge mode | `/sys/class/qcom-battery/fast_chg_mode` |
+| Charge pump current | `/sys/class/qcom-battery/cp_bus_current` |
+| Remaining capacity / SOH | `/sys/class/qcom-battery/{fg1_rm,fg1_soh,soh}` |
+| Battery type / serial | `/sys/class/qcom-battery/{battery_type,soh_sn}` |
+| Typec mode / orientation | `/sys/class/qcom-battery/{typec_mode,typec_cc_orientation}` |
+| Decimal SOC | `/sys/class/qcom-battery/{soc_decimal,soc_decimal_rate}` |
+| Charge limit | `/sys/class/power_supply/battery/charge_control_end_threshold` |
+| Smart/night charging, input suspend | `/sys/class/qcom-battery/{smart_chg,night_charging,input_suspend}` |
+| Moisture / flash | `/sys/class/qcom-battery/{moisture_detection_status,flash_active}` |
+| Debug overrides | `/sys/class/qcom-battery/{fake_soc,fake_soh,fake_cycle,fake_temp}` |
+
+### Adapter-specific notes
+
+- There is **no `ac`, `cp` or `dc` power supply** on kunzite. `ac_online` maps
+  to the `usb` supply, and `cp_online` is derived from an elevated VBUS
+  (>= 8 V) because no charge-pump `online` node exists.
+- `battery/charge_control_limit` is a current-limit level (0-15) on this
+  kernel, **not** a charge-stop percentage, so it is never written.
+  Charge limiting uses `charge_control_end_threshold` (`0` = no limit,
+  `1..100` = stop level).
+- The kernel has no bypass-charging node. Bypass is emulated by pausing
+  charging at the current level through `charge_control_end_threshold`.
+- `qcom-battery/soc_decimal` reports only the fractional part
+  (`76` = `.76 %`), which the adapter combines with the integer capacity.
+- The stock HAL is `vendor.oplus.hardware.charger-V10-service`; the built
+  binary keeps that name so it can replace the stock file directly. The
+  framework on this ROM expects AIDL **V12**, so the interface version, hash
+  and manifest version are set to 12.
+- `dumpsys battery` reports battery current as positive while charging on this
+  platform, so the adapter does not invert the sign.
 
 ## Compatibility
 
-- Android API 30 through 37. `rsbinder` also supports API 29.
+- Android API 30 through 37; this build has only been validated against
+  Android 17 / ColorOS 17 on CPH2769.
 - `aarch64-linux-android` / `arm64-v8a` only.
 - Native link target: Android API 26.
-- Tested toolchain: Rust stable and Android NDK r29.
-- VINTF AIDL version: 3.
-- Binder stable-interface metadata: version 11.
-
-The API range describes Binder protocol compatibility. Hardware behavior still
-depends on the target kernel, ROM, SELinux policy, and available sysfs nodes.
+- VINTF AIDL version: 12. Binder interface version: 12.
 
 ## Features
 
 - Battery, USB, PD, charge-pump, and wireless charging state.
 - Background cache refreshed by power-supply uevents and timed polling.
 - Fast-charge classification with USB data-port protection.
-- Charge limit, bypass charging, and cooldown controls when supported by the device.
-- Compatibility stubs for unsupported ColorOS calls.
+- Charge limit and bypass controls through the kernel charge-stop threshold.
+- Compatibility stubs for unsupported ColorOS calls (including the four
+  methods added in interface version 12).
 
 ## Build
 
-Requirements: Linux, Rust stable, `aarch64-linux-android`, Android NDK r29, and
-`ripgrep` for static validation.
+Requirements: Linux, Rust stable, `aarch64-linux-android`, Android NDK, `zip`
+(for the KernelSU module), and `ripgrep` for static validation.
 
 ```bash
 rustup target add aarch64-linux-android
-export ANDROID_NDK_HOME="$HOME/Android/Sdk/ndk/29.0.14206865"
+export ANDROID_NDK_HOME="$HOME/android-ndk-r27d"
 ./build.sh release
 ```
 
-For a debug build:
+Artifacts are written to `dist/` and a ready-to-flash `/odm` layout to `odm/`.
+
+### Quick sysfs check without installing
 
 ```bash
-./build.sh debug
+adb push dist/vendor.oplus.hardware.charger-V10-service /data/local/tmp/ochg
+adb shell 'chmod 755 /data/local/tmp/ochg && /data/local/tmp/ochg --dump'
 ```
 
-The release binary and Soong package are generated under `target/` and
-`dist/`. These directories are ignored by Git.
+`--dump` prints the cached `charger_info` and SOH strings once and exits.
 
-## ROM Integration
+## Install
 
-1. Add the source tree to the ROM/device build tree.
-2. Run `./build.sh release` before invoking Soong.
-3. Include `Android.bp`, `vendor.oplus.hardware.charger-V3-service.rc`, and `manifest_oplus_charger_aidl.xml`.
-4. Build the `vendor.oplus.hardware.charger-V3-service` module. It installs to `/odm/bin/hw`.
-5. Add target-specific SELinux rules and verify all writable sysfs nodes.
-6. Check VINTF merging, init logs, and Binder registration before flashing.
+The device must be rooted (KernelSU here) and SELinux is expected to be
+permissive or have matching policy, because the service runs as `root` so it
+can write the charge-stop threshold.
 
-The project does not provide generic SELinux policy and does not support live
-binary replacement as a complete installation method.
+### KernelSU/Magisk module (permanent)
+
+```bash
+./tools/make-module.sh
+```
+
+Flash `dist/opluschg-kunzite.zip`. It overlays the stock binary, init `.rc`
+and VINTF manifest under `/odm`.
+
+### Live test over adb (non-destructive)
+
+```bash
+./tools/install-adb.sh     # bind-mounts the binary, restarts the service
+./tools/uninstall-adb.sh   # restores the stock HAL
+```
+
+The bind mount disappears on reboot, so a reboot is always a safe fallback.
 
 ## Validation
 
@@ -82,16 +140,16 @@ After installation, run the device lock/wake test from a connected ADB device:
 REQUIRE_CHARGING=1 MAX_WAKE_MS=1000 ./tools/validate-device.sh 10
 ```
 
-This test checks service restarts, uninterruptible sleep, wake locks, and wake
-latency. Do not run it on a primary device.
-
 ## Limitations
 
-- This is a device-specific Xiaomi/ColorOS compatibility layer, not a generic Android HAL.
 - Charging node names, units, permissions, and control behavior vary by kernel.
-- Some OPlus methods are stubs because the target Xiaomi kernel lacks the corresponding hardware.
-- Authentication and short-circuit health values include target-specific compatibility behavior.
-- Keep VINTF version 3 and Binder metadata version 11 together; changing only one can break integration.
+- Wireless charging, charge-pump pair telemetry, dual-cell voltages and
+  battery authentication are stubs because kunzite exposes no nodes for them.
+- Fast-charge classification is heuristic on this device; verify with a real
+  SuperVOOC/PPS charger before shipping.
+- Keep the AIDL version, interface hash, manifest version, and transaction
+  order in sync (the first 130 methods must stay in the same order as the
+  framework's `ICharger`).
 
 ## License
 
