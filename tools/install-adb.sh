@@ -43,6 +43,9 @@ stop $SERVICE 2>/dev/null || true
 umount $TARGET 2>/dev/null || true
 mount --bind $REMOTE/service $TARGET
 chmod 0755 $TARGET
+# init refuses to start a binary whose SELinux label has no domain transition
+# from init, even in permissive mode. Restore the label the ROM expects.
+restorecon -v $TARGET >/dev/null 2>&1 || true
 start $SERVICE
 sleep 1
 service check vendor.oplus.hardware.charger.ICharger/default

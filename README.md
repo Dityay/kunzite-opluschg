@@ -36,6 +36,7 @@ different. Everything below was verified on the connected device:
 | Fast-charge mode | `/sys/class/qcom-battery/fast_chg_mode` |
 | Charge pump current | `/sys/class/qcom-battery/cp_bus_current` |
 | Remaining capacity / SOH | `/sys/class/qcom-battery/{fg1_rm,fg1_soh,soh}` |
+| UI SOH (battery health) | `/sys/class/qcom-battery/ui_soh` (first value) |
 | Battery type / serial | `/sys/class/qcom-battery/{battery_type,soh_sn}` |
 | Typec mode / orientation | `/sys/class/qcom-battery/{typec_mode,typec_cc_orientation}` |
 | Decimal SOC | `/sys/class/qcom-battery/{soc_decimal,soc_decimal_rate}` |
@@ -57,6 +58,9 @@ different. Everything below was verified on the connected device:
   charging at the current level through `charge_control_end_threshold`.
 - `qcom-battery/soc_decimal` reports only the fractional part
   (`76` = `.76 %`), which the adapter combines with the integer capacity.
+- The battery-health screen follows the UI SOH: `getUIsohValue()` reads the
+  first value of `qcom-battery/ui_soh` (e.g. `99 103 0 ...` -> `99`), falling
+  back to `soh_new`/`fg1_soh` when the node is unavailable.
 - `power_supply/*/temp` is mode `000` on this ROM, so temperatures fall back
   to the readable `uevent` files (`POWER_SUPPLY_TEMP`).
 - The stock HAL is `vendor.oplus.hardware.charger-V10-service`; the built

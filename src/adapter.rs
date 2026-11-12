@@ -27,6 +27,16 @@ fn try_read_int(path: &str) -> Option<i32> {
 fn read_int(path: &str) -> i32 {
     try_read_int(path).unwrap_or(0)
 }
+// `ui_soh` is a space separated debug blob on this kernel; its first value is
+// the UI SOH that the battery-health screen reports.
+fn try_read_first_int(path: &str) -> Option<i32> {
+    fs::read_to_string(path).ok().and_then(|s| {
+        s.split_whitespace()
+            .next()
+            .and_then(|value| value.parse::<i64>().ok())
+            .map(clamp_i64_to_i32)
+    })
+}
 // `power_supply/*/temp` is mode 000 on kunzite, so temperatures are read from
 // the readable `uevent` file instead (POWER_SUPPLY_TEMP).
 fn read_uevent_int(path: &str, key: &str) -> Option<i32> {
@@ -300,6 +310,13 @@ const FG_SOH_PATHS: &[&str] = &[
     "/sys/class/qcom-battery/soh",
     "/sys/class/qcom-battery/soh_new",
 ];
+// The battery-health screen follows the UI SOH, not the raw fuel-gauge SOH.
+const UI_SOH: &str = "/sys/class/qcom-battery/ui_soh";
+const UI_SOH_FALLBACK_PATHS: &[&str] = &[
+    "/sys/class/qcom-battery/soh_new",
+    "/sys/class/qcom-battery/fg1_soh",
+    "/sys/class/qcom-battery/soh",
+];
 const FG_QMAX_PATHS: &[&str] = &[
     "/sys/class/qcom-battery/fg1_qmax",
     "/sys/class/power_supply/battery/qmax",
@@ -456,6 +473,7 @@ pub struct ChargerInfo {
     pub fg_rm: i32,
     pub fg_rsoc: i32,
     pub fg_soh: i32,
+    pub ui_soh: i32,
     pub fg_cycle: i32,
     pub fg_qmax: i32,
     pub fg_ai: i32,
@@ -637,6 +655,7 @@ impl Default for ChargerInfo {
             fg_rm: 0,
             fg_rsoc: 0,
             fg_soh: 0,
+            ui_soh: 0,
             fg_cycle: 0,
             fg_qmax: 0,
             fg_ai: 0,
@@ -1002,6 +1021,11 @@ impl Adapter {
         info.fg_rsoc = read_int(FG_RSOC);
         info.fg_cycle = read_int(FG_CYCLE_PATHS[0]);
         info.fg_soh = read_int_any(FG_SOH_PATHS);
+        if let Some(ui_soh) =
+            try_read_first_int(UI_SOH).or_else(|| try_read_int_any(UI_SOH_FALLBACK_PATHS))
+        {
+            info.ui_soh = ui_soh;
+        }
         info.fg_qmax = read_int_any(FG_QMAX_PATHS);
         info.fg_ai = read_int(FG_AI);
         info.fg_avg_current = read_int(FG_AVG_CURRENT);
@@ -1763,7 +1787,9 @@ impl Adapter {
     // ── Best-value helpers ──
 
     fn best_soh(info: &ChargerInfo) -> i32 {
-        if info.fg_soh > 0 && info.fg_soh <= 100 {
+        if info.ui_soh > 0 && info.ui_soh <= 100 {
+            info.ui_soh
+        } else if info.fg_soh > 0 && info.fg_soh <= 100 {
             info.fg_soh
         } else if info.charge_full > 0 && info.charge_full_design > 0 {
             ((info.charge_full as f64 / info.charge_full_design as f64) * 100.0).clamp(0.0, 100.0)
@@ -1840,11 +1866,11 @@ impl Adapter {
         let qmax_mah = Self::best_qmax_mah(info);
         let battery_type = Self::best_battery_type(info);
         format!(
-            "usb_online={};usb_type={};usb_real_type={};ac_online={};pc_port={};batt_status={};batt_health={};capacity={};temp={:.1};current={:.1};voltage={:.3};charge_type={};technology={};battery_type={};soh={};fast_chg_type={};charge_tech={};wireless={};wireless_type={};input_current={};charge_full={};fcc={};rm={};design_capacity={};qmax={};adapter_power={};cp_online={};cp_iin_m={};cp_iin_s={};pd_verified={};quick_charge_type={};die_temp={};typec_mode={};cc_orientation={};remaining_time={};smart_chg={};night_chg={};sport={};input_suspend={};moisture={};cell1_v={};cell2_v={};fg_qmax={};fg_ai={};fg_avg_cur={};fg_vendor={};authentic={};max_life_t={};max_life_v={};board_temp={};flash={};hifi={};fake_soc={};fake_soh={}",
+            "usb_online={};usb_type={};usb_real_type={};ac_online={};pc_port={};batt_status={};batt_health={};capacity={};temp={:.1};current={:.1};voltage={:.3};charge_type={};technology={};battery_type={};soh={};ui_soh={};fast_chg_type={};charge_tech={};wireless={};wireless_type={};input_current={};charge_full={};fcc={};rm={};design_capacity={};qmax={};adapter_power={};cp_online={};cp_iin_m={};cp_iin_s={};pd_verified={};quick_charge_type={};die_temp={};typec_mode={};cc_orientation={};remaining_time={};smart_chg={};night_chg={};sport={};input_suspend={};moisture={};cell1_v={};cell2_v={};fg_qmax={};fg_ai={};fg_avg_cur={};fg_vendor={};authentic={};max_life_t={};max_life_v={};board_temp={};flash={};hifi={};fake_soc={};fake_soh={}",
             info.usb_online, info.usb_type, info.usb_real_type, info.ac_online, info.pc_port_online,
             info.battery_status, info.battery_health, info.battery_capacity,
             temp_c, current_ma, voltage_v, info.battery_charge_type,
-            info.battery_technology, battery_type, soh, info.fast_charge_type, info.charge_technology,
+            info.battery_technology, battery_type, soh, info.ui_soh, info.fast_charge_type, info.charge_technology,
             info.wireless_online, info.wireless_type,
             info.input_current_max, fcc_mah, fcc_mah, rm_mah, design_mah, qmax_mah,
             info.adapter_power_w, info.cp_online, info.cp_master_iin, info.cp_slave_iin,
@@ -2709,6 +2735,33 @@ mod tests {
         );
 
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn reads_first_value_of_multi_value_ui_soh() {
+        let directory =
+            std::env::temp_dir().join(format!("chargerhal-uisoh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let ui_soh = directory.join("ui_soh");
+        std::fs::write(&ui_soh, "99 103 0 3 99 95 96 96 96 96 240\n").unwrap();
+
+        assert_eq!(
+            super::try_read_first_int(ui_soh.to_str().unwrap()),
+            Some(99)
+        );
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn ui_soh_wins_over_raw_fuel_gauge_soh() {
+        let info = ChargerInfo {
+            ui_soh: 99,
+            fg_soh: 95,
+            ..Default::default()
+        };
+        assert_eq!(Adapter::best_soh(&info), 99);
     }
 
     #[test]
