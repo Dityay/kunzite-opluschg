@@ -1,8 +1,9 @@
-# OPlus Charger HAL Adapter for OnePlus CPH2769 (kunzite)
+# OPlus Charger HAL Adapter for Redmi Note 15 5G (kunzite)
 
 Rust/NDK implementation of the native `ICharger` HAL, adapted from the
 [Redmi 9T ("lime") build](https://github.com/slakkystar/lime-opluschg) to the
-OnePlus CPH2769 running ColorOS/OOS 17.
+Redmi Note 15 5G ("kunzite") running a ColorOS/OOS 17 port (the port reports
+itself as model CPH2769).
 
 It reads the standard `power_supply` nodes plus the Xiaomi-style
 `qcom-battery` class exposed by the kunzite kernel and serves:
@@ -73,7 +74,7 @@ different. Everything below was verified on the connected device:
 ## Compatibility
 
 - Android API 30 through 37; this build has only been validated against
-  Android 17 / ColorOS 17 on CPH2769.
+  Android 17 / ColorOS 17 on the Redmi Note 15 5G (kunzite).
 - `aarch64-linux-android` / `arm64-v8a` only.
 - Native link target: Android API 26.
 - VINTF AIDL version: 12. Binder interface version: 12.
