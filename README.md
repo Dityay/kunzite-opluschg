@@ -1,7 +1,8 @@
 # OPlus Charger HAL Adapter for OnePlus CPH2769 (kunzite)
 
 Rust/NDK implementation of the native `ICharger` HAL, adapted from the
-Redmi 9T ("lime") build to the OnePlus CPH2769 running ColorOS/OOS 17.
+[Redmi 9T ("lime") build](https://github.com/slakkystar/lime-opluschg) to the
+OnePlus CPH2769 running ColorOS/OOS 17.
 
 It reads the standard `power_supply` nodes plus the Xiaomi-style
 `qcom-battery` class exposed by the kunzite kernel and serves:
