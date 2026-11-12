@@ -25,11 +25,12 @@ different. Everything below was verified on the connected device:
 
 | Purpose | Node used |
 | --- | --- |
-| Battery status/capacity/temp | `/sys/class/power_supply/battery/{status,capacity,temp}` |
+| Battery status/capacity | `/sys/class/power_supply/battery/{status,capacity}` |
+| Temperatures | `battery/uevent` + `usb/uevent` (`POWER_SUPPLY_TEMP`; the `temp` attrs are mode 000) |
 | Battery pack current/voltage | `/sys/class/power_supply/battery/{current_now,voltage_now}` |
 | Pack capacity / design | `battery/{charge_full,charge_full_design,charge_counter}` |
 | Cycle count | `battery/cycle_count` |
-| USB input | `/sys/class/power_supply/usb/{online,type,current_max,current_now,voltage_now,temp}` |
+| USB input | `/sys/class/power_supply/usb/{online,type,current_max,current_now,voltage_now}` |
 | Wireless | `/sys/class/power_supply/wireless/online` |
 | USB real type / PD / QC | `/sys/class/qcom-battery/{real_type,usb_real_type,pd_verifed,quick_charge_type}` |
 | Fast-charge mode | `/sys/class/qcom-battery/fast_chg_mode` |
@@ -56,6 +57,8 @@ different. Everything below was verified on the connected device:
   charging at the current level through `charge_control_end_threshold`.
 - `qcom-battery/soc_decimal` reports only the fractional part
   (`76` = `.76 %`), which the adapter combines with the integer capacity.
+- `power_supply/*/temp` is mode `000` on this ROM, so temperatures fall back
+  to the readable `uevent` files (`POWER_SUPPLY_TEMP`).
 - The stock HAL is `vendor.oplus.hardware.charger-V10-service`; the built
   binary keeps that name so it can replace the stock file directly. The
   framework on this ROM expects AIDL **V12**, so the interface version, hash

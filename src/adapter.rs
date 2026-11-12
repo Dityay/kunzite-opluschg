@@ -27,6 +27,23 @@ fn try_read_int(path: &str) -> Option<i32> {
 fn read_int(path: &str) -> i32 {
     try_read_int(path).unwrap_or(0)
 }
+// `power_supply/*/temp` is mode 000 on kunzite, so temperatures are read from
+// the readable `uevent` file instead (POWER_SUPPLY_TEMP).
+fn read_uevent_int(path: &str, key: &str) -> Option<i32> {
+    let content = fs::read_to_string(path).ok()?;
+    content.lines().find_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        if name == key {
+            value.trim().parse::<i64>().ok().map(clamp_i64_to_i32)
+        } else {
+            None
+        }
+    })
+}
+fn read_power_supply_int(psy: &str, attr: &str, uevent_key: &str) -> Option<i32> {
+    try_read_int(&format!("{psy}/{attr}"))
+        .or_else(|| read_uevent_int(&format!("{psy}/uevent"), uevent_key))
+}
 fn read_string(path: &str) -> String {
     fs::read_to_string(path)
         .ok()
@@ -254,7 +271,6 @@ const PC_PORT_ONLINE_PATHS: &[&str] = &[
     "/sys/class/qcom-battery/pc_port_online",
 ];
 const USB_CURRENT_NOW_PATHS: &[&str] = &["/sys/class/power_supply/usb/current_now"];
-const USB_CONNECTOR_TEMP_PATHS: &[&str] = &["/sys/class/power_supply/usb/temp"];
 const CP_BUS_VOLTAGE_PATHS: &[&str] = &[];
 const CP_BUS_CURRENT_PATHS: &[&str] = &["/sys/class/qcom-battery/cp_bus_current"];
 const CP_ONLINE_PATHS: &[&str] = &[];
@@ -938,8 +954,10 @@ impl Adapter {
             info.usb_current_now = info.cp_bus_current;
         }
 
-        update_int_from_paths(&mut info.usb_temp, USB_CONNECTOR_TEMP_PATHS);
-        update_int_from_paths(&mut info.connector_temp, USB_CONNECTOR_TEMP_PATHS);
+        if let Some(temp) = read_power_supply_int(PSY_USB, "temp", "POWER_SUPPLY_TEMP") {
+            info.usb_temp = temp;
+            info.connector_temp = temp;
+        }
         info.usb_real_type = read_string_any(QCOM_REAL_TYPE_PATHS);
         if !info.usb_real_type.is_empty() {
             info.usb_type = info.usb_real_type.clone();
@@ -952,7 +970,9 @@ impl Adapter {
 
         update_non_empty_string_from_paths(&mut info.battery_status, &[&format!("{}/status", b)]);
         update_non_empty_string_from_paths(&mut info.battery_health, &[&format!("{}/health", b)]);
-        update_int_from_paths(&mut info.battery_temp, &[&format!("{}/temp", b)]);
+        if let Some(temp) = read_power_supply_int(PSY_BATTERY, "temp", "POWER_SUPPLY_TEMP") {
+            info.battery_temp = temp;
+        }
         update_int_from_paths(
             &mut info.battery_current_now,
             &[&format!("{}/current_now", b)],
@@ -2660,6 +2680,35 @@ mod tests {
         let (start, end) = Adapter::synthetic_decimal_soc_pair(&mut state, 89, 8942, 20);
         assert_eq!(start, 8942);
         assert_eq!(end, 8945);
+    }
+
+    #[test]
+    fn reads_temperature_from_uevent_when_attr_is_hidden() {
+        let directory =
+            std::env::temp_dir().join(format!("chargerhal-uevent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let uevent = directory.join("uevent");
+        std::fs::write(
+            &uevent,
+            "POWER_SUPPLY_NAME=battery\nPOWER_SUPPLY_TEMP=430\nPOWER_SUPPLY_ONLINE=1\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            super::read_uevent_int(uevent.to_str().unwrap(), "POWER_SUPPLY_TEMP"),
+            Some(430)
+        );
+        assert_eq!(
+            super::read_uevent_int(uevent.to_str().unwrap(), "POWER_SUPPLY_NAME"),
+            None
+        );
+        assert_eq!(
+            super::read_uevent_int(uevent.to_str().unwrap(), "POWER_SUPPLY_MISSING"),
+            None
+        );
+
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
