@@ -169,7 +169,6 @@ impl ICharger for ChargerBinderService {
         getWirelessRealType;
         getWirelessUserSleepMode;
         getWirelessVoltageNow;
-        nightstandby(status: i32);
         setChargeEMMode(data: &str);
         setChargerControl(data: &str);
         setChargerCriticalLog(data: &str);
@@ -414,6 +413,11 @@ impl ICharger for ChargerBinderService {
         } else {
             Ok(gauge_info)
         }
+    }
+
+    fn nightstandby(&self, status: i32) -> BinderResult<i32> {
+        self.adapter.set_night_standby(status);
+        Ok(0)
     }
 
     fn setChgConfig(&self, flag: i32, extra: &str, _callerName: i32) -> BinderResult<i32> {

@@ -389,6 +389,10 @@ const SPORT_MODE: &str = "/sys/class/qcom-battery/sport_mode";
 const WIRELESS_TYPE: &str = "/sys/class/qcom-battery/wireless_type";
 const SMART_CHG: &str = "/sys/class/qcom-battery/smart_chg";
 const NIGHT_CHARGING: &str = "/sys/class/qcom-battery/night_charging";
+const NIGHT_CHARGING_PATHS: &[&str] = &[
+    NIGHT_CHARGING,
+    "/sys/class/power_supply/battery/night_charging",
+];
 const SMART_BATT: &str = "/sys/class/qcom-battery/smart_batt";
 const RESTRICT_CHG: &str = "/sys/class/qcom-battery/restrict_chg";
 const BATT_SN_PATHS: &[&str] = &[
@@ -745,6 +749,7 @@ pub struct Adapter {
     pub chg_up_limit_value: Mutex<String>,
     pub charge_limit_active: Mutex<bool>,
     pub bypass_charge_status: Mutex<String>,
+    pub night_standby_active: Mutex<bool>,
     pub charge_control_active: Mutex<bool>,
     charge_control_update_lock: Mutex<()>,
     charge_control_applied: Mutex<Option<bool>>,
@@ -792,9 +797,10 @@ impl Adapter {
             chg_up_limit_value: Mutex::new("90".into()),
             charge_limit_active: Mutex::new(false),
             bypass_charge_status: Mutex::new("0".into()),
+            night_standby_active: Mutex::new(false),
             charge_control_active: Mutex::new(false),
             charge_control_update_lock: Mutex::new(()),
-            charge_control_applied: Mutex::new(Some(false)),
+            charge_control_applied: Mutex::new(None),
             cooldown: Mutex::new("0".into()),
             anti_expansion_dis: Mutex::new("0".into()),
             info: Mutex::new(info),
@@ -1556,7 +1562,9 @@ impl Adapter {
     }
 
     fn desired_charge_control_active(&self) -> bool {
-        self.bypass_should_restrict() || *self.charge_limit_active.lock()
+        self.bypass_should_restrict()
+            || *self.charge_limit_active.lock()
+            || *self.night_standby_active.lock()
     }
 
     fn enforce_charge_control(&self) {
@@ -2094,22 +2102,19 @@ impl Adapter {
             Self::parse_charge_limit_control_payload(value);
         if let Some(limit) = limit {
             *self.chg_up_limit_value.lock() = limit.to_string();
+            if parse_plus_ints(value).len() >= 4 {
+                *self.chg_up_limit_state.lock() =
+                    (if stop_charging != 0 { "1" } else { "0" }).into();
+            }
         } else if let Some(limit) = parse_first_int(value) {
             *self.chg_up_limit_value.lock() = limit.to_string();
         } else {
             *self.chg_up_limit_value.lock() = value.to_string();
         }
-        if stop_charging != 0 {
-            *self.charge_limit_active.lock() = true;
-        } else if !self.charge_limit_switch_enabled()
-            || !Self::charge_limit_latch_state(
-                true,
-                true,
-                self.info.lock().battery_capacity,
-                self.charge_limit_target(),
-            )
-        {
+        if stop_charging == 0 && limit.is_some() && parse_plus_ints(value).len() >= 4 {
             *self.charge_limit_active.lock() = false;
+        } else {
+            self.update_charge_limit_latch();
         }
         self.set_charge_control_active(self.desired_charge_control_active());
     }
@@ -2133,6 +2138,12 @@ impl Adapter {
         write_string_any(CHARGE_LIMIT_STATE_PATHS, &enabled.to_string());
         self.set_charge_control_active(self.desired_charge_control_active());
     }
+    pub fn set_night_standby(&self, status: i32) {
+        let _update_guard = self.charge_control_update_lock.lock();
+        *self.charge_control_applied.lock() = None;
+        *self.night_standby_active.lock() = status != 0;
+        self.set_charge_control_active(self.desired_charge_control_active());
+    }
     pub fn get_bypass_charge_status(&self) -> String {
         self.bypass_charge_status.lock().clone()
     }
@@ -2154,8 +2165,13 @@ impl Adapter {
         }
     }
     fn apply_charge_control_limit(&self, restrict: bool) {
-        // kunzite pauses charging through charge_control_end_threshold:
-        // 0 means "no limit", 1..=100 is the level at which charging stops.
+        // kunzite pauses charging via qcom-battery night_charging node:
+        // Setting night_charging=1 tells the kernel/PMIC to stop charging when capacity >= 80%.
+        // By holding night_charging=0 until the battery reaches the target limit (e.g. 90%),
+        // and setting night_charging=1 once capacity >= limit, charging halts cleanly at the limit.
+        let night_charging_val = if restrict { "1" } else { "0" };
+        write_string_any(NIGHT_CHARGING_PATHS, night_charging_val);
+
         let threshold = if restrict {
             if self.bypass_should_restrict() {
                 self.info.lock().battery_capacity.clamp(1, 100)
@@ -2775,5 +2791,32 @@ mod tests {
         );
         assert_eq!(Adapter::normalize_decimal_seed_offset(0, 41), None);
         assert_eq!(Adapter::normalize_decimal_seed_offset(100, 41), None);
+    }
+
+    #[test]
+    fn desired_charge_control_responds_to_night_standby_and_limit() {
+        let adapter = Adapter::new();
+        assert!(!adapter.desired_charge_control_active());
+
+        adapter.set_night_standby(1);
+        assert!(adapter.desired_charge_control_active());
+
+        adapter.set_night_standby(0);
+        assert!(!adapter.desired_charge_control_active());
+
+        // Enable charge limit 90% when battery is 75% -> should not restrict yet
+        adapter.info.lock().battery_capacity = 75;
+        adapter.set_charge_limit_state("2++1+90");
+        assert!(!adapter.desired_charge_control_active());
+
+        // When capacity reaches 90% -> restrict becomes active
+        adapter.info.lock().battery_capacity = 90;
+        adapter.enforce_charge_control();
+        assert!(adapter.desired_charge_control_active());
+
+        // Hysteresis holds until dropping below 90 - 1 = 89
+        adapter.info.lock().battery_capacity = 89;
+        adapter.enforce_charge_control();
+        assert!(!adapter.desired_charge_control_active());
     }
 }
