@@ -427,6 +427,9 @@ const FLASH_ACTIVE: &str = "/sys/class/qcom-battery/flash_active";
 const HIFI_CONNECT: &str = "/sys/class/qcom-battery/hifi_connect";
 const VBUS_DISABLE: &str = "/sys/class/qcom-battery/vbus_disable";
 const OTG_UI_SUPPORT: &str = "/sys/class/qcom-battery/otg_ui_support";
+const REVERSE_QUICK_CHARGE_PATHS: &[&str] = &[
+    "/sys/class/qcom-battery/reverse_quick_charge",
+];
 const FAKE_SOC: &str = "/sys/class/qcom-battery/fake_soc";
 const FAKE_SOH: &str = "/sys/class/qcom-battery/fake_soh";
 const FAKE_CYCLE: &str = "/sys/class/qcom-battery/fake_cycle";
@@ -757,6 +760,7 @@ pub struct Adapter {
     pub anti_expansion_dis: Mutex<String>, // NO-OP
 
     pub battery_log_enabled: AtomicBool, // NO-OP: no battery log push on Xiaomi
+    pub otg_switch: AtomicI32,
 }
 
 impl Adapter {
@@ -805,6 +809,7 @@ impl Adapter {
             anti_expansion_dis: Mutex::new("0".into()),
             info: Mutex::new(info),
             battery_log_enabled: AtomicBool::new(false),
+            otg_switch: AtomicI32::new(read_int_any(REVERSE_QUICK_CHARGE_PATHS).max(0)),
         });
 
         let adapter_weak = Arc::downgrade(&adapter);
@@ -2195,6 +2200,14 @@ impl Adapter {
     pub fn get_battery_short_feature(&self) -> i32 {
         0
     }
+    pub fn get_otg_switch(&self) -> i32 {
+        self.otg_switch.load(Ordering::Relaxed)
+    }
+    pub fn set_otg_switch(&self, enabled: bool) {
+        let val = if enabled { 1 } else { 0 };
+        self.otg_switch.store(val, Ordering::Relaxed);
+        write_string_any(REVERSE_QUICK_CHARGE_PATHS, &val.to_string());
+    }
 }
 
 #[cfg(test)]
@@ -2818,5 +2831,17 @@ mod tests {
         adapter.info.lock().battery_capacity = 89;
         adapter.enforce_charge_control();
         assert!(!adapter.desired_charge_control_active());
+    }
+
+    #[test]
+    fn otg_switch_updates_state_and_trigger() {
+        let adapter = Adapter::new();
+        assert_eq!(adapter.get_otg_switch(), 0);
+
+        adapter.set_otg_switch(true);
+        assert_eq!(adapter.get_otg_switch(), 1);
+
+        adapter.set_otg_switch(false);
+        assert_eq!(adapter.get_otg_switch(), 0);
     }
 }

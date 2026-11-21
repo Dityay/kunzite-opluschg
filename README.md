@@ -44,6 +44,7 @@ different. Everything below was verified on the connected device:
 | Charge limit | `/sys/class/power_supply/battery/charge_control_end_threshold` |
 | Smart/night charging, input suspend | `/sys/class/qcom-battery/{smart_chg,night_charging,input_suspend}` |
 | Moisture / flash | `/sys/class/qcom-battery/{moisture_detection_status,flash_active}` |
+| Reverse charge (OTG trigger) | `/sys/class/qcom-battery/reverse_quick_charge` |
 | Debug overrides | `/sys/class/qcom-battery/{fake_soc,fake_soh,fake_cycle,fake_temp}` |
 
 ### Adapter-specific notes
@@ -70,6 +71,9 @@ different. Everything below was verified on the connected device:
   and manifest version are set to 12.
 - `dumpsys battery` reports battery current as positive while charging on this
   platform, so the adapter does not invert the sign.
+- `getPsyOtgSwitch` and `setPsyOtgSwitch` persist OTG toggle state in-memory and
+  trigger wired reverse charging at `/sys/class/qcom-battery/reverse_quick_charge`
+  *(untested)* so Settings' verification check succeeds without flipping off.
 
 ## Compatibility
 
@@ -85,8 +89,45 @@ different. Everything below was verified on the connected device:
 - Background cache refreshed by power-supply uevents and timed polling.
 - Fast-charge classification with USB data-port protection.
 - Charge limit and bypass controls through the kernel charge-stop threshold.
+- OTG toggle state persistence and wired reverse charging trigger *(untested)*.
 - Compatibility stubs for unsupported ColorOS calls (including the four
   methods added in interface version 12).
+
+## Debugging and Diagnostics
+
+### 1. CLI Snapshot Dump (`--dump`)
+
+Prints a snapshot of all cached charger metrics and SOH calculations directly from sysfs without registering to Binder:
+
+```bash
+adb shell /odm/bin/hw/vendor.oplus.hardware.charger-V10-service --dump
+```
+
+Outputs:
+- `charger_info_json`: USB/AC online state, capacity, battery temperature, current (mA), voltage, charging speed/technology, battery type, SOH, UI SOH, fast charge type, etc.
+- `soh_debug_info`: Battery health calculation breakdown and fuel gauge state.
+
+### 2. Logcat Tracing
+
+The service emits tracing logs via `tracing-logcat` under the tag `OplusChargerHAL`:
+
+```bash
+adb shell logcat -s OplusChargerHAL
+```
+
+Set the `RUST_LOG` environment variable (`trace`, `debug`, `info`, `warn`, `error`) before launching the binary to adjust verbosity.
+
+### 3. Runtime Binder Inspection
+
+Query active HAL state via Android's `service` command:
+
+```bash
+# Query OTG switch status (tx 44 = getPsyOtgSwitch)
+adb shell service call vendor.oplus.hardware.charger.ICharger/default 44
+
+# Query charger config snapshot (tx 25 = getChgConfig, flag 30 with "Update")
+adb shell service call vendor.oplus.hardware.charger.ICharger/default 25 i32 30 s16 "Update" i32 0
+```
 
 ## Build
 

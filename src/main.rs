@@ -154,7 +154,6 @@ impl ICharger for ChargerBinderService {
         getPsyBatteryPchgResetCount;
         getPsyInputCurrent;
         getPsyOtgOnline;
-        getPsyOtgSwitch;
         getPsyQGVbatDeviation;
         getPsyUsbStatus;
         getQgVbatDeviation;
@@ -179,7 +178,6 @@ impl ICharger for ChargerBinderService {
         setCustomSelectChgMode(mode: i32, enable: bool);
         setFastchgFwUpdate(data: &str);
         setPsyMmiChgEn(data: &str);
-        setPsyOtgSwitch(data: &str);
         setReserveSocDebug(data: &str);
         setShipMode(data: &str);
         setSmartChgMode(data: &str);
@@ -230,6 +228,16 @@ impl ICharger for ChargerBinderService {
 
     fn getBattAuthenticate(&self) -> BinderResult<i32> {
         Ok(self.adapter.get_battery_authenticate())
+    }
+
+    fn getPsyOtgSwitch(&self) -> BinderResult<i32> {
+        Ok(self.adapter.get_otg_switch())
+    }
+
+    fn setPsyOtgSwitch(&self, data: &str) -> BinderResult<i32> {
+        let enabled = Self::set_bool_like(data.trim());
+        self.adapter.set_otg_switch(enabled);
+        Ok(0)
     }
 
     fn getPsyBatteryHmac(&self) -> BinderResult<i32> {
