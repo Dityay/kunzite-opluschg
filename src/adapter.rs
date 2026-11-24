@@ -359,9 +359,9 @@ const CHARGE_STOP_THRESHOLD_PATHS: &[&str] =
 // matching kernel node that only toggles the limit without side effects.
 const CHARGE_LIMIT_STATE_PATHS: &[&str] = &[];
 const INPUT_SUSPEND_PATHS: &[&str] = &["/sys/class/qcom-battery/input_suspend"];
-// No bypass-charging node on kunzite; bypass is emulated by pausing charging
-// through charge_control_end_threshold (see apply_charge_control_limit).
-const BYPASS_STATUS_PATHS: &[&str] = &[];
+// Hardware bypass-charging node exposed by custom qti_battery_charger kernel module.
+// Writing 1 activates hardware bypass (0 mA to battery, VBUS alive). Writing 0 resumes.
+const BYPASS_STATUS_PATHS: &[&str] = &["/sys/class/qcom-battery/bypass_chg"];
 const CHARGE_CONTROL_LIMIT_RELEASED: i32 = 0;
 const CHARGE_LIMIT_HYSTERESIS_PERCENT: i32 = 1;
 const POWER_RECHECK_MIN_W: i32 = 30;
@@ -2150,6 +2150,10 @@ impl Adapter {
         self.set_charge_control_active(self.desired_charge_control_active());
     }
     pub fn get_bypass_charge_status(&self) -> String {
+        let node_val = read_string_any(BYPASS_STATUS_PATHS);
+        if !node_val.is_empty() {
+            return node_val;
+        }
         self.bypass_charge_status.lock().clone()
     }
     pub fn set_bypass_charge_status(&self, value: &str) {
