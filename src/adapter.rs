@@ -1794,6 +1794,9 @@ impl Adapter {
         let previous = self.screen_on.swap(screen_on, Ordering::Relaxed);
         if previous != screen_on {
             self.screen_wake_pending.store(true, Ordering::Release);
+            if self.bypass_should_restrict() {
+                write_string_any(BYPASS_STATUS_PATHS, "1");
+            }
         }
     }
 

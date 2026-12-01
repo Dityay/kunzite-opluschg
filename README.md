@@ -42,6 +42,7 @@ different. Everything below was verified on the connected device:
 | Typec mode / orientation | `/sys/class/qcom-battery/{typec_mode,typec_cc_orientation}` |
 | Decimal SOC | `/sys/class/qcom-battery/{soc_decimal,soc_decimal_rate}` |
 | Charge limit | `/sys/class/power_supply/battery/charge_control_end_threshold` |
+| Bypass charging | `/sys/class/qcom-battery/bypass_chg` (requires custom `qti_battery_charger.ko` LKM) |
 | Smart/night charging, input suspend | `/sys/class/qcom-battery/{smart_chg,night_charging,input_suspend}` |
 | Moisture / flash | `/sys/class/qcom-battery/{moisture_detection_status,flash_active}` |
 | Reverse charge (OTG trigger) | `/sys/class/qcom-battery/reverse_quick_charge` |
@@ -56,8 +57,13 @@ different. Everything below was verified on the connected device:
   kernel, **not** a charge-stop percentage, so it is never written.
   Charge limiting uses `charge_control_end_threshold` (`0` = no limit,
   `1..100` = stop level).
-- The kernel has no bypass-charging node. Bypass is emulated by pausing
-  charging at the current level through `charge_control_end_threshold`.
+- **Bypass charging requires the custom kernel module**: hardware bypass
+  charging (`/sys/class/qcom-battery/bypass_chg`) **only works when using the
+  custom [`qti_battery_charger.ko`](vendor_dlkm/lib/modules/qti_battery_charger.ko)
+  LKM** included in this repository (installed to
+  `/vendor_dlkm/lib/modules/qti_battery_charger.ko`). On the stock kernel
+  module, the `bypass_chg` node does not exist and bypass charging will not
+  work.
 - `qcom-battery/soc_decimal` reports only the fractional part
   (`76` = `.76 %`), which the adapter combines with the integer capacity.
 - The battery-health screen follows the UI SOH: `getUIsohValue()` reads the
