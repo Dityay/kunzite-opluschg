@@ -94,7 +94,9 @@ different. Everything below was verified on the connected device:
 - Battery, USB, PD, charge-pump, and wireless charging state.
 - Background cache refreshed by power-supply uevents and timed polling.
 - Fast-charge classification with USB data-port protection.
-- Charge limit and bypass controls through the kernel charge-stop threshold.
+- Charge limit via `charge_control_end_threshold` / `night_charging`, and hardware
+  bypass charging via `/sys/class/qcom-battery/bypass_chg` (requires the bundled
+  [`qti_battery_charger.ko`](vendor_dlkm/lib/modules/qti_battery_charger.ko) LKM).
 - OTG toggle state persistence and wired reverse charging trigger *(untested)*.
 - Compatibility stubs for unsupported ColorOS calls (including the four
   methods added in interface version 12).
@@ -171,6 +173,11 @@ can write the charge-stop threshold.
 
 Flash `dist/opluschg-kunzite.zip`. It overlays the stock binary, init `.rc`
 and VINTF manifest under `/odm`.
+
+> [!IMPORTANT]
+> To use hardware bypass charging, you must also replace
+> `/vendor_dlkm/lib/modules/qti_battery_charger.ko` with the custom LKM bundled
+> at [`vendor_dlkm/lib/modules/qti_battery_charger.ko`](vendor_dlkm/lib/modules/qti_battery_charger.ko).
 
 ### Live test over adb (non-destructive)
 
