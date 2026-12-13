@@ -428,6 +428,7 @@ struct battery_chg_dev {
 	u32				thermal_fcc_step;
 	bool				restrict_chg_en;
 	bool				charging_enabled;
+	bool				bypass_used_fake_soc;
 	u8				chg_ctrl_start_thr;
 	u8				chg_ctrl_end_thr;
 	bool				chg_ctrl_en;
@@ -497,8 +498,6 @@ static const int wls_prop_map[WLS_PROP_MAX] = {
 	[WLS_INPUT_CURR_LIMIT]	= POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
 	[WLS_CONN_TEMP]		= POWER_SUPPLY_PROP_TEMP,
 };
-
-static const int xm_prop_map[XM_PROP_MAX] = {};
 
 static const char * const batt_manufacturer_text[] = {
 	"Unknown",
@@ -576,23 +575,51 @@ static const char *get_usbpd_state_name(u32 usbpd_state)
 		return usbpd_state_strings[0];
 }
 
-static int StringToHex(char *str, unsigned char *out, unsigned int *outlen)
+static int hex_char_to_val(char c)
 {
-	char *p = str;
-	char high = 0, low = 0;
-	int tmplen = strlen(p), cnt = 0;
-	tmplen = strlen(p);
-	while(cnt < (tmplen / 2))
-	{
-		high = ((*p > '9') && ((*p <= 'F') || (*p <= 'f'))) ? *p - 48 - 7 : *p - 48;
-		low = (*(++ p) > '9' && ((*p <= 'F') || (*p <= 'f'))) ? *(p) - 48 - 7 : *(p) - 48;
-		out[cnt] = ((high & 0x0f) << 4 | (low & 0x0f));
-		p ++;
-		cnt ++;
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	return -EINVAL;
+}
+
+static int StringToHex(const char *str, u8 *out, size_t out_len, size_t *outlen)
+{
+	size_t tmplen, cnt = 0, need;
+	int high, low;
+
+	if (!str || !out || !out_len)
+		return -EINVAL;
+
+	tmplen = strlen(str);
+	if (tmplen == 0)
+		return -EINVAL;
+
+	need = (tmplen + 1) / 2;
+	if (need > out_len)
+		return -E2BIG;
+
+	while (cnt < (tmplen / 2)) {
+		high = hex_char_to_val(str[cnt * 2]);
+		low = hex_char_to_val(str[cnt * 2 + 1]);
+		if (high < 0 || low < 0)
+			return -EINVAL;
+		out[cnt] = (u8)((high << 4) | low);
+		cnt++;
 	}
-	if(tmplen % 2 != 0) out[cnt] = ((*p > '9') && ((*p <= 'F') || (*p <= 'f'))) ? *p - 48 - 7 : *p - 48;
-	if(outlen != NULL) *outlen = tmplen / 2 + tmplen % 2;
-	return tmplen / 2 + tmplen % 2;
+	if (tmplen % 2 != 0) {
+		low = hex_char_to_val(str[cnt * 2]);
+		if (low < 0)
+			return -EINVAL;
+		out[cnt] = (u8)low;
+		cnt++;
+	}
+	if (outlen)
+		*outlen = cnt;
+	return (int)cnt;
 }
 
 static RAW_NOTIFIER_HEAD(hboost_notifier);
@@ -735,6 +762,9 @@ static int get_property_id(struct psy_state *pst,
 			enum power_supply_property prop)
 {
 	u32 i;
+
+	if (!pst->map)
+		return -EINVAL;
 
 	for (i = 0; i < pst->prop_count; i++)
 		if (pst->map[i] == prop)
@@ -964,7 +994,18 @@ static bool validate_message(struct battery_chg_dev *bcdev,
 	struct xm_verify_digest_resp_msg *verify_digest_resp_msg = (struct xm_verify_digest_resp_msg *)resp_msg;
 	struct xm_ss_auth_resp_msg *ss_auth_resp_msg = (struct xm_ss_auth_resp_msg *)resp_msg;
 
+	if (len == 40 && resp_msg->hdr.opcode == BC_XM_STATUS_GET &&
+	    resp_msg->property_id == XM_POWER_SUPPLY_PROP_CHG_DEBUG)
+		return true;
+
 	if (len == sizeof(*verify_digest_resp_msg) || len == sizeof(*ss_auth_resp_msg)) {
+		if (resp_msg->hdr.owner != MSG_OWNER_BC ||
+		    (resp_msg->hdr.opcode != BC_XM_STATUS_GET &&
+		     resp_msg->hdr.opcode != BC_XM_STATUS_SET)) {
+			pr_err("Invalid auth/digest response owner %#x opcode %#x\n",
+				resp_msg->hdr.owner, resp_msg->hdr.opcode);
+			return false;
+		}
 		return true;
 	}
 
@@ -1044,6 +1085,11 @@ static void handle_message(struct battery_chg_dev *bcdev, void *data,
 		break;
 	case BC_XM_STATUS_GET:
 		pst = &bcdev->psy_list[PSY_TYPE_XM];
+
+		if (len == 40 && resp_msg->property_id == XM_POWER_SUPPLY_PROP_CHG_DEBUG) {
+			ack_set = true;
+			break;
+		}
 
 		if (bcdev->digest && bcdev->manufacturing_date && bcdev->soh_sn_data &&
 				bcdev->manuInfoC_data && len == sizeof(*verify_digest_resp_msg))
@@ -1298,7 +1344,7 @@ static void battery_chg_check_status_work(struct work_struct *work)
 	pr_emerg("Initiating a shutdown in 100 ms\n");
 	msleep(100);
 	pr_emerg("Attempting kernel_power_off: Battery voltage low\n");
-//	kernel_power_off();
+	kernel_power_off();
 }
 static int eu_mode = 0;
 static void handle_notification(struct battery_chg_dev *bcdev, void *data,
@@ -1326,8 +1372,8 @@ static void handle_notification(struct battery_chg_dev *bcdev, void *data,
 	case BC_BATTERY_STATUS_GET:
 	case BC_GENERIC_NOTIFY:
 		pst = &bcdev->psy_list[PSY_TYPE_BATTERY];
-//		if (bcdev->shutdown_volt_mv > 0)
-//			schedule_work(&bcdev->battery_check_work);
+		if (bcdev->shutdown_volt_mv > 0)
+			schedule_work(&bcdev->battery_check_work);
 		break;
 	case BC_BATTERY_LPD_NOTIFY:
 		if(bcdev->lpd_enable && bcdev->lpd_control)
@@ -1560,13 +1606,16 @@ int get_quick_charge_type(struct battery_chg_dev *bcdev, union power_supply_prop
 	int rc, batt_temp;
 	u8 result = QUICK_CHARGE_NORMAL;
 
+	rc = read_property_id(bcdev, batt_pst, BATT_TEMP);
+	if (rc < 0)
+		return rc;
 	batt_temp = batt_pst->prop[BATT_TEMP];
 
 	rc = read_property_id(bcdev, pst, USB_REAL_TYPE);
 	if (rc < 0)
 		return rc;
 	real_charger_type = pst->prop[USB_REAL_TYPE];
-	pr_err("usb_real_type[%d][%s] temp[%d]\n", pst->prop[USB_REAL_TYPE], get_usb_type_name(pst->prop[USB_REAL_TYPE]), batt_temp);
+	pr_debug("usb_real_type[%d][%s] temp[%d]\n", pst->prop[USB_REAL_TYPE], get_usb_type_name(pst->prop[USB_REAL_TYPE]), batt_temp);
 
 	if (batt_temp < 500 || batt_temp >= 4500) {
 		result = QUICK_CHARGE_NORMAL;
@@ -1885,21 +1934,26 @@ static int battery_psy_get_prop(struct power_supply *psy,
 		pval->strval = pst->model;
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
-		/* Read raw hardware fuel gauge SOC */
-		read_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM], XM_PROP_RAW_SOC);
-
 		if (!bcdev->charging_enabled) {
-			/* During bypass, strictly show real raw_soc so UI stays at exact battery % */
-			pval->intval = bcdev->psy_list[PSY_TYPE_XM].prop[XM_PROP_RAW_SOC];
-		} else {
-			pval->intval = DIV_ROUND_CLOSEST(pst->prop[prop_id], 100);
-			/* If PMIC glink ever returns corrupted / overflow value (e.g. 633%), fallback to raw_soc */
-			if (pval->intval > 100 || pval->intval <= 0)
-				pval->intval = bcdev->psy_list[PSY_TYPE_XM].prop[XM_PROP_RAW_SOC];
-
-			if (bcdev->fake_soc > 0 && bcdev->fake_soc <= 100)
-				pval->intval = bcdev->fake_soc;
+			rc = read_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM], XM_PROP_RAW_SOC);
+			if (rc < 0)
+				return rc;
+			pval->intval = clamp_val(bcdev->psy_list[PSY_TYPE_XM].prop[XM_PROP_RAW_SOC], 1, 100);
+			break;
 		}
+
+		pval->intval = DIV_ROUND_CLOSEST(pst->prop[prop_id], 100);
+		/* If PMIC glink ever returns corrupted / overflow value (e.g. 633%), fallback to raw_soc */
+		if (pval->intval > 100 || pval->intval <= 0) {
+			rc = read_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM], XM_PROP_RAW_SOC);
+			if (rc < 0)
+				return rc;
+			pval->intval = bcdev->psy_list[PSY_TYPE_XM].prop[XM_PROP_RAW_SOC];
+		}
+
+		if (bcdev->fake_soc > 0 && bcdev->fake_soc <= 100)
+			pval->intval = bcdev->fake_soc;
+
 		/* Bulletproof clamp: Battery percentage MUST ALWAYS be 1% - 100% */
 		pval->intval = clamp_val(pval->intval, 1, 100);
 		break;
@@ -2007,26 +2061,58 @@ static const struct power_supply_desc batt_psy_desc = {
 	.property_is_writeable	= battery_psy_prop_is_writeable,
 };
 
-/* True Bypass Charging Implementation (PMIC Hardware Cut-off, VBUS Alive) */
-static void qti_set_bypass_charging(struct battery_chg_dev *bcdev, bool enable_bypass)
+/* True Bypass Charging Implementation (PMIC NIGHT_CHARGING + conditional FAKE_SOC, VBUS Alive) */
+static int qti_set_bypass_charging(struct battery_chg_dev *bcdev, bool enable_bypass)
 {
 	struct psy_state *xm_pst = &bcdev->psy_list[PSY_TYPE_XM];
+	int rc, raw_soc;
 
-	bcdev->charging_enabled = !enable_bypass;
+	if (bcdev->charging_enabled == !enable_bypass)
+		return 0;
+
 	if (enable_bypass) {
-		/*
-		 * True Bypass: Tell PMIC fake_soc=85 + night_charging=1.
-		 * PMIC hardware cuts off current to battery cells (current_now = 0 mA)
-		 * while keeping VBUS alive and powering the system/motherboard!
-		 * Do NOT set FCC (BATT_CHG_CTRL_LIM) to 0 as that shuts down the buck converter!
-		 */
-		write_property_id(bcdev, xm_pst, XM_PROP_FAKE_SOC, 85);
-		write_property_id(bcdev, xm_pst, XM_PROP_NIGHT_CHARGING, 1);
-		pr_info("True Bypass Charging ENABLED (Current -> 0 mA, VBUS -> ON)\n");
+		bcdev->bypass_used_fake_soc = false;
+		rc = read_property_id(bcdev, xm_pst, XM_PROP_RAW_SOC);
+		if (rc == 0)
+			raw_soc = xm_pst->prop[XM_PROP_RAW_SOC];
+		else
+			raw_soc = DIV_ROUND_CLOSEST(bcdev->psy_list[PSY_TYPE_BATTERY].prop[BATT_CAPACITY], 100);
+
+		/* Only raise FAKE_SOC to 85 if real SOC < 85; never lie downward at 100% */
+		if (raw_soc < 85) {
+			rc = write_property_id(bcdev, xm_pst, XM_PROP_FAKE_SOC, 85);
+			if (rc < 0) {
+				pr_err("Failed to set FAKE_SOC for bypass, rc=%d\n", rc);
+				return rc;
+			}
+			bcdev->bypass_used_fake_soc = true;
+		}
+
+		rc = write_property_id(bcdev, xm_pst, XM_PROP_NIGHT_CHARGING, 1);
+		if (rc < 0) {
+			if (bcdev->bypass_used_fake_soc) {
+				write_property_id(bcdev, xm_pst, XM_PROP_FAKE_SOC, 0);
+				bcdev->bypass_used_fake_soc = false;
+			}
+			pr_err("Failed to enable NIGHT_CHARGING for bypass, rc=%d\n", rc);
+			return rc;
+		}
+
+		bcdev->charging_enabled = false;
+		pr_info("True Bypass Charging ENABLED (raw_soc=%d, VBUS -> ON)\n", raw_soc);
 	} else {
-		/* Normal charging resume: send 0 to reset fake_soc and 0 to disable night_charging */
-		write_property_id(bcdev, xm_pst, XM_PROP_FAKE_SOC, 0);
-		write_property_id(bcdev, xm_pst, XM_PROP_NIGHT_CHARGING, 0);
+		rc = write_property_id(bcdev, xm_pst, XM_PROP_NIGHT_CHARGING, 0);
+		if (rc < 0) {
+			pr_err("Failed to disable NIGHT_CHARGING, rc=%d\n", rc);
+			return rc;
+		}
+
+		if (bcdev->bypass_used_fake_soc) {
+			write_property_id(bcdev, xm_pst, XM_PROP_FAKE_SOC, 0);
+			bcdev->bypass_used_fake_soc = false;
+		}
+
+		bcdev->charging_enabled = true;
 		pr_info("True Bypass Charging DISABLED (Normal charging resumed)\n");
 	}
 
@@ -2034,6 +2120,8 @@ static void qti_set_bypass_charging(struct battery_chg_dev *bcdev, bool enable_b
 		power_supply_changed(bcdev->psy_list[PSY_TYPE_BATTERY].psy);
 	if (bcdev->psy_list[PSY_TYPE_USB].psy)
 		power_supply_changed(bcdev->psy_list[PSY_TYPE_USB].psy);
+
+	return 0;
 }
 
 static ssize_t charging_enabled_store(const struct class *c,
@@ -2043,12 +2131,13 @@ static ssize_t charging_enabled_store(const struct class *c,
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
 						battery_class);
 	bool enabled;
+	int rc;
 
 	if (kstrtobool(buf, &enabled))
 		return -EINVAL;
 
-	qti_set_bypass_charging(bcdev, !enabled);
-	return count;
+	rc = qti_set_bypass_charging(bcdev, !enabled);
+	return rc < 0 ? rc : count;
 }
 
 static ssize_t charging_enabled_show(const struct class *c,
@@ -2068,12 +2157,13 @@ static ssize_t bypass_chg_store(const struct class *c,
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
 						battery_class);
 	bool bypass;
+	int rc;
 
 	if (kstrtobool(buf, &bypass))
 		return -EINVAL;
 
-	qti_set_bypass_charging(bcdev, bypass);
-	return count;
+	rc = qti_set_bypass_charging(bcdev, bypass);
+	return rc < 0 ? rc : count;
 }
 
 static ssize_t bypass_chg_show(const struct class *c,
@@ -2094,12 +2184,13 @@ static ssize_t dev_charging_enabled_store(struct device *dev,
 	struct power_supply *psy = dev_get_drvdata(dev);
 	struct battery_chg_dev *bcdev = power_supply_get_drvdata(psy);
 	bool enabled;
+	int rc;
 
 	if (kstrtobool(buf, &enabled))
 		return -EINVAL;
 
-	qti_set_bypass_charging(bcdev, !enabled);
-	return count;
+	rc = qti_set_bypass_charging(bcdev, !enabled);
+	return rc < 0 ? rc : count;
 }
 
 static ssize_t dev_charging_enabled_show(struct device *dev,
@@ -2878,11 +2969,17 @@ static ssize_t typec_mode_show(const struct class *c,
 	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
 	int rc;
 
+	u32 mode;
+
 	rc = read_property_id(bcdev, pst, XM_PROP_TYPEC_MODE);
 	if (rc < 0)
 		return rc;
 
-	return scnprintf(buf, PAGE_SIZE, "%s\n", power_supply_usbc_text[pst->prop[XM_PROP_TYPEC_MODE]]);
+	mode = pst->prop[XM_PROP_TYPEC_MODE];
+	if (mode >= ARRAY_SIZE(power_supply_usbc_text))
+		return -EINVAL;
+
+	return scnprintf(buf, PAGE_SIZE, "%s\n", power_supply_usbc_text[mode]);
 }
 static CLASS_ATTR_RO(typec_mode);
 
@@ -3241,16 +3338,23 @@ static ssize_t request_vdm_cmd_store(const struct class *c,
 			const char *buf, size_t count)
 {
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev, battery_class);
-	int cmd, ret;
-	unsigned char buffer[64];
-	unsigned char data[32];
-	int ccount;
+	int cmd = 0, ret;
+	unsigned char buffer[64] = { 0 };
+	unsigned char data[32] = { 0 };
+	size_t ccount = 0;
 
-	ret = sscanf(buf, "%d,%s\n", &cmd, buffer);
+	ret = sscanf(buf, "%d,%63s", &cmd, buffer);
+	if (ret < 1)
+		return -EINVAL;
 
-	pr_info("%s:buf:%s cmd:%d, buffer:%s\n", __func__, buf, cmd, buffer);
+	pr_info("%s:cmd:%d, buffer:%s\n", __func__, cmd, buffer);
 
-	StringToHex(buffer, data, &ccount);
+	if (ret == 2 && strcmp(buffer, "null") != 0 && strcmp(buffer, "NULL") != 0) {
+		ret = StringToHex(buffer, data, sizeof(data), &ccount);
+		if (ret < 0)
+			return ret;
+	}
+
 	usbpd_request_vdm_cmd(bcdev, cmd, (unsigned int *)data);
 	return count;
 }
@@ -3584,13 +3688,21 @@ static ssize_t verify_digest_store(const struct class *c,
 {
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev, battery_class);
 	int rc;
-	int i;
-	u8 random[BATTERY_DIGEST_LEN+1] = { 0 };
+	size_t hex_len = 0;
+	u8 random[BATTERY_DIGEST_LEN + 1] = { 0 };
 	char kbuf[70] = { 0 };
+	char *p;
 
-	memset(kbuf, 0, sizeof(kbuf));
-	strncpy(kbuf, buf, count - 1);
-	StringToHex(kbuf, random, &i);
+	if (count == 0 || count >= sizeof(kbuf))
+		return -EINVAL;
+
+	memcpy(kbuf, buf, count);
+	kbuf[count] = '\0';
+	p = strim(kbuf);
+
+	rc = StringToHex(p, random, sizeof(random), &hex_len);
+	if (rc < 0)
+		return rc;
 
 	pr_err("VERIFY DIGEST \n");
 	rc = write_batt_auth_prop_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],
@@ -3939,6 +4051,9 @@ static ssize_t batt_manufacturer_show(const struct class *c,
 		bcdev->batt_id = pst->prop[XM_PROP_BATT_ID];
 	}
 
+	if (bcdev->batt_id < 0 || bcdev->batt_id >= ARRAY_SIZE(batt_manufacturer_text))
+		return -EINVAL;
+
 	return scnprintf(buf, PAGE_SIZE, "%s", batt_manufacturer_text[bcdev->batt_id]);
 }
 static CLASS_ATTR_RO(batt_manufacturer);
@@ -3956,6 +4071,9 @@ static ssize_t battery_type_show(const struct class *c,
 			return rc;
 		bcdev->batt_id = pst->prop[XM_PROP_BATT_ID];
 	}
+
+	if (bcdev->batt_id < 0 || bcdev->batt_id >= ARRAY_SIZE(battery_type_text))
+		return -EINVAL;
 
 	return scnprintf(buf, PAGE_SIZE, "%s", battery_type_text[bcdev->batt_id]);
 }
@@ -3975,6 +4093,8 @@ static ssize_t cp_manufacturer_show(const struct class *c,
 	}
 
 	bcdev->cp_index = pst->prop[XM_PROP_CP_MANUFACTURE];
+	if (bcdev->cp_index < 0 || bcdev->cp_index >= ARRAY_SIZE(cp_manufacturer_text))
+		return -EINVAL;
 
 	return scnprintf(buf, PAGE_SIZE, "%s\n", cp_manufacturer_text[bcdev->cp_index]);
 }
@@ -4194,14 +4314,15 @@ static ssize_t first_usage_date_store(const struct class *c,
 			const char *buf, size_t count)
 {
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev, battery_class);
-	char date_str[32];
-	int i, rc = 0, date_len;
+	char date_str[32] = { 0 };
+	size_t i, date_len;
+	int rc = 0;
 	int j = 0;
 
-	date_len = strlen(buf);
+	date_len = strnlen(buf, count);
 	for (i = 0; i < date_len; i++) {
 		if (buf[i] != ' ' && buf[i] != '\t' && buf[i] != '\n') {
-			if (j >= BATTERY_DATE_LEN ) {
+			if (j >= BATTERY_DATE_LEN) {
 				pr_err("date length too large\n");
 				return -E2BIG;
 			}
@@ -4212,6 +4333,8 @@ static ssize_t first_usage_date_store(const struct class *c,
 			date_str[j++] = buf[i];
 		}
 	}
+	if (j == 0)
+		return -EINVAL;
 	pr_debug("activiate date hex: %02X %02X %02X %02X %02X %02X %02X %02X(%c%c%c%c%c%c%c%c)\n",
 		date_str[0], date_str[1], date_str[2], date_str[3], date_str[4], date_str[5],  date_str[6],  date_str[7],
 		date_str[0], date_str[1], date_str[2], date_str[3], date_str[4], date_str[5],  date_str[6],  date_str[7]);
@@ -4234,29 +4357,21 @@ static ssize_t first_usage_date_show(const struct class *c,
 	if (rc < 0)
 		return rc;
 
-	if (rc) {
-		memset(buf, '9', BATTERY_DATE_LEN);
+	pr_debug("battery activiate date hex: %02X%02X%02X\n",
+		bcdev->manuInfoC_data[11], bcdev->manuInfoC_data[12], bcdev->manuInfoC_data[13]);
+	if (bcdev->manuInfoC_data[11] == 0x00 && bcdev->manuInfoC_data[12] == 0x00 && bcdev->manuInfoC_data[13] == 0x00) {
+		memset(buf, '0', BATTERY_DATE_LEN);
 		buf[BATTERY_DATE_LEN] = '\0';
-		pr_err("failed to get FG_MAC_CMD_MANU_INFOC:%d\n", rc);
 	} else {
-		pr_err("battery activiate date hex: %02X%02X%02X\n",
-			bcdev->manuInfoC_data[11], bcdev->manuInfoC_data[12], bcdev->manuInfoC_data[13]);
-		if (bcdev->manuInfoC_data[11] == 0x00 && bcdev->manuInfoC_data[12] == 0x00 && bcdev->manuInfoC_data[13] == 0x00) {
-			memset(buf, '0', BATTERY_DATE_LEN);
-			buf[BATTERY_DATE_LEN] = '\0';
-			pr_err("reset data to 0\n");
-		} else {
-			buf[0] = '2';
-			buf[1] = '0';
-			buf[2] = '0' + bcdev->manuInfoC_data[11] / 10;
-			buf[3] = '0' + bcdev->manuInfoC_data[11] % 10;
-			buf[4] = '0' + bcdev->manuInfoC_data[12] / 10;
-			buf[5] = '0' + bcdev->manuInfoC_data[12] % 10;
-			buf[6] = '0' + bcdev->manuInfoC_data[13] / 10;
-			buf[7] = '0' + bcdev->manuInfoC_data[13] % 10;
-			buf[8] = '\0';
-			pr_err("battery activiate date string:%s\n", buf);
-		}
+		buf[0] = '2';
+		buf[1] = '0';
+		buf[2] = '0' + bcdev->manuInfoC_data[11] / 10;
+		buf[3] = '0' + bcdev->manuInfoC_data[11] % 10;
+		buf[4] = '0' + bcdev->manuInfoC_data[12] / 10;
+		buf[5] = '0' + bcdev->manuInfoC_data[12] % 10;
+		buf[6] = '0' + bcdev->manuInfoC_data[13] / 10;
+		buf[7] = '0' + bcdev->manuInfoC_data[13] % 10;
+		buf[8] = '\0';
 	}
 
 	return strlen(buf);
@@ -4274,25 +4389,31 @@ static ssize_t ui_soh_store(const struct class *c,
 	int ret = 0, i = 0;
 	u8 val = 0;
 
-	pr_err("%s raw data buf: %s \n", __func__, buf);
-	memset(t_data, 0, sizeof(t_data));
-	strncpy(t_data, buf, count);
-	pr_err("%s t_data : %s\n", __func__, t_data);
+	if (count == 0 || count >= sizeof(t_data))
+		return -EINVAL;
 
-	qchar = t_data;
+	memcpy(t_data, buf, count);
+	t_data[count] = '\0';
+	qchar = strim(t_data);
+	if (!*qchar)
+		return -EINVAL;
 
-	while ((pchar = strsep(&qchar, " ")))
-	{
+	while ((pchar = strsep(&qchar, " "))) {
+		if (!*pchar)
+			continue;
+		if (i >= ARRAY_SIZE(ui_soh_data))
+			return -E2BIG;
 		ret = kstrtou8(pchar, 10, &val);
 		if (ret < 0) {
-			pr_err("kstrtou8 error return %d \n", ret);
-			return count;
+			pr_err("kstrtou8 error return %d\n", ret);
+			return ret;
 		}
 		ui_soh_data[i] = val;
 		val = 0;
-		pr_err("%s ui_soh_data[%d]: %d \n", __func__ ,i, ui_soh_data[i]);
 		i++;
 	}
+	if (i == 0)
+		return -EINVAL;
 
 	ret = write_batt_auth_prop_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM],
 				XM_PROP_UI_SOH, ui_soh_data);
@@ -4340,8 +4461,7 @@ static ssize_t soh_sn_show(const struct class *c,
 
 	len = strlen(buf);
 	buf[len] = '\0';
-	pr_err("soh_sn_show :%s \n", buf);
-	return strlen(buf) + 1;
+	return len;
 }
 static CLASS_ATTR_RO(soh_sn);
 
@@ -4350,14 +4470,12 @@ static ssize_t soh_new_show(const struct class *c,
 {
 	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,	battery_class);
 	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_XM];
-	static unsigned int last_soh = 100;
 	int rc;
 
 	rc = read_property_id(bcdev, pst, XM_PROP_SOH_NEW);
-	if (rc < 0 || 0 == pst->prop[XM_PROP_SOH_NEW])
-		return scnprintf(buf, PAGE_SIZE, "%u", last_soh);
+	if (rc < 0)
+		return rc;
 
-	last_soh = pst->prop[XM_PROP_SOH_NEW];
 	return scnprintf(buf, PAGE_SIZE, "%u", pst->prop[XM_PROP_SOH_NEW]);
 }
 static CLASS_ATTR_RO(soh_new);
@@ -4850,10 +4968,6 @@ static void panel_event_notifier_callback(enum panel_event_notifier_tag tag,
 	if (rc < 0) {
 		pr_info("%s, screen_state notify fail\n", __func__);
 	}
-	if (!bcdev->charging_enabled) {
-		write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM], XM_PROP_FAKE_SOC, 85);
-		write_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_XM], XM_PROP_NIGHT_CHARGING, 1);
-	}
 	pr_info("%s, screen_state = %d\n", __func__, bcdev->screen_state);
 }
 
@@ -5001,30 +5115,30 @@ static int add_xiaomi_uevent(const struct device *dev, struct kobj_uevent_env *e
 
 	soc_decimal_show( &(bcdev->battery_class), NULL, prop_buf);
 	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_SOC_DECIMAL=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
+	add_uevent_var(env, "%s", uevent_string);
 
 	soc_decimal_rate_show( &(bcdev->battery_class), NULL, prop_buf);
 	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_SOC_DECIMAL_RATE=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
+	add_uevent_var(env, "%s", uevent_string);
 
 	shutdown_delay_show( &(bcdev->battery_class), NULL, prop_buf);
 	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_SHUTDOWN_DELAY=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
+	add_uevent_var(env, "%s", uevent_string);
 
 	quick_charge_type_show( &(bcdev->battery_class), NULL, prop_buf);
 	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_QUICK_CHARGE_TYPE=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
+	add_uevent_var(env, "%s", uevent_string);
 
 	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_MOISTURE_DET_STS=%d", bcdev->lpd_status);
-	add_uevent_var(env, uevent_string);
+	add_uevent_var(env, "%s", uevent_string);
 
 	reverse_quick_charge_status_show( &(bcdev->battery_class), NULL, prop_buf);
 	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_REVERSE_QUICK_CHARGE=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
+	add_uevent_var(env, "%s", uevent_string);
 
 	cc_short_vbus_show(&(bcdev->battery_class), NULL, prop_buf);
 	snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_CC_SHORT_VBUS=%s", prop_buf);
-	add_uevent_var(env, uevent_string);
+	add_uevent_var(env, "%s", uevent_string);
 
 	// connector_temp_show( &(bcdev->battery_class), NULL, prop_buf);
 	// snprintf(uevent_string, MAX_UEVENT_LENGTH, "POWER_SUPPLY_CONNECTOR_TEMP=%s", prop_buf);
@@ -5085,7 +5199,7 @@ static int battery_chg_probe(struct platform_device *pdev)
 	bcdev->psy_list[PSY_TYPE_WLS].prop_count = WLS_PROP_MAX;
 	bcdev->psy_list[PSY_TYPE_WLS].opcode_get = BC_WLS_STATUS_GET;
 	bcdev->psy_list[PSY_TYPE_WLS].opcode_set = BC_WLS_STATUS_SET;
-	bcdev->psy_list[PSY_TYPE_XM].map = xm_prop_map;
+	bcdev->psy_list[PSY_TYPE_XM].map = NULL;
 	bcdev->psy_list[PSY_TYPE_XM].prop_count = XM_PROP_MAX;
 	bcdev->psy_list[PSY_TYPE_XM].opcode_get = BC_XM_STATUS_GET;
 	bcdev->psy_list[PSY_TYPE_XM].opcode_set = BC_XM_STATUS_SET;
@@ -5246,6 +5360,8 @@ error:
 	cancel_work_sync(&bcdev->subsys_up_work);
 	cancel_work_sync(&bcdev->battery_check_work);
 	cancel_delayed_work_sync(&bcdev->lpd_detection_work);
+	cancel_delayed_work_sync(&bcdev->xm_prop_change_work);
+	g_bcdev = NULL;
 	complete(&bcdev->ack);
 	unregister_reboot_notifier(&bcdev->reboot_notifier);
 reg_error:
@@ -5274,6 +5390,8 @@ static int battery_chg_remove(struct platform_device *pdev)
 	cancel_work_sync(&bcdev->usb_type_work);
 	cancel_work_sync(&bcdev->battery_check_work);
 	cancel_delayed_work_sync(&bcdev->lpd_detection_work);
+	cancel_delayed_work_sync(&bcdev->xm_prop_change_work);
+	g_bcdev = NULL;
 	unregister_reboot_notifier(&bcdev->reboot_notifier);
 
 	return 0;
