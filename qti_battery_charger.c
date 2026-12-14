@@ -429,6 +429,10 @@ struct battery_chg_dev {
 	bool				restrict_chg_en;
 	bool				charging_enabled;
 	bool				bypass_used_fake_soc;
+	struct mutex			full_cut_lock;
+	struct delayed_work		full_cut_work;
+	bool				full_cut_en;
+	bool				full_cut_active;
 	u8				chg_ctrl_start_thr;
 	u8				chg_ctrl_end_thr;
 	bool				chg_ctrl_en;
@@ -1374,6 +1378,7 @@ static void handle_notification(struct battery_chg_dev *bcdev, void *data,
 		pst = &bcdev->psy_list[PSY_TYPE_BATTERY];
 		if (bcdev->shutdown_volt_mv > 0)
 			schedule_work(&bcdev->battery_check_work);
+		schedule_delayed_work(&bcdev->full_cut_work, msecs_to_jiffies(200));
 		break;
 	case BC_BATTERY_LPD_NOTIFY:
 		if(bcdev->lpd_enable && bcdev->lpd_control)
@@ -1387,6 +1392,7 @@ static void handle_notification(struct battery_chg_dev *bcdev, void *data,
 		pst = &bcdev->psy_list[PSY_TYPE_USB];
 		schedule_work(&bcdev->usb_type_work);
 		schedule_delayed_work(&bcdev->xm_prop_change_work, 0);
+		schedule_delayed_work(&bcdev->full_cut_work, msecs_to_jiffies(200));
 		break;
 	case BC_WLS_STATUS_GET:
 		pst = &bcdev->psy_list[PSY_TYPE_WLS];
@@ -2124,6 +2130,107 @@ static int qti_set_bypass_charging(struct battery_chg_dev *bcdev, bool enable_by
 	return 0;
 }
 
+static void battery_chg_full_cut_work(struct work_struct *work)
+{
+	struct battery_chg_dev *bcdev = container_of(work, struct battery_chg_dev,
+						full_cut_work.work);
+	struct psy_state *usb_pst = &bcdev->psy_list[PSY_TYPE_USB];
+	struct psy_state *batt_pst = &bcdev->psy_list[PSY_TYPE_BATTERY];
+	struct psy_state *xm_pst = &bcdev->psy_list[PSY_TYPE_XM];
+	int rc, usb_online, batt_status, soc;
+
+	if (atomic_read(&bcdev->state) == PMIC_GLINK_STATE_DOWN || !bcdev->initialized)
+		return;
+
+	mutex_lock(&bcdev->full_cut_lock);
+
+	if (!bcdev->full_cut_en) {
+		if (bcdev->full_cut_active) {
+			if (qti_set_bypass_charging(bcdev, false) == 0)
+				bcdev->full_cut_active = false;
+		}
+		goto out_unlock;
+	}
+
+	rc = read_property_id(bcdev, usb_pst, USB_ONLINE);
+	if (rc < 0)
+		goto out_unlock;
+	usb_online = usb_pst->prop[USB_ONLINE];
+
+	if (!usb_online) {
+		if (bcdev->full_cut_active) {
+			if (qti_set_bypass_charging(bcdev, false) == 0) {
+				bcdev->full_cut_active = false;
+				pr_info("Auto-cut 100%%: USB unplugged, normal charging restored\n");
+			}
+		}
+		goto out_unlock;
+	}
+
+	rc = read_property_id(bcdev, batt_pst, BATT_STATUS);
+	if (rc < 0)
+		goto out_unlock;
+	batt_status = batt_pst->prop[BATT_STATUS];
+
+	rc = read_property_id(bcdev, xm_pst, XM_PROP_RAW_SOC);
+	if (rc == 0) {
+		soc = xm_pst->prop[XM_PROP_RAW_SOC];
+	} else {
+		rc = read_property_id(bcdev, batt_pst, BATT_CAPACITY);
+		if (rc < 0)
+			goto out_unlock;
+		soc = DIV_ROUND_CLOSEST(batt_pst->prop[BATT_CAPACITY], 100);
+	}
+	soc = clamp_val(soc, 0, 100);
+
+	if (!bcdev->full_cut_active && bcdev->charging_enabled &&
+	    batt_status == POWER_SUPPLY_STATUS_FULL && soc >= 100) {
+		if (qti_set_bypass_charging(bcdev, true) == 0) {
+			bcdev->full_cut_active = true;
+			pr_info("Auto-cut 100%%: Battery FULL (soc=%d%%), True Bypass enabled\n",
+				soc);
+		}
+	} else if (bcdev->full_cut_active && soc <= 95) {
+		if (qti_set_bypass_charging(bcdev, false) == 0) {
+			bcdev->full_cut_active = false;
+			pr_info("Auto-cut 100%%: SOC dropped to %d%% (<=95%%), charging resumed\n",
+				soc);
+		}
+	}
+
+out_unlock:
+	mutex_unlock(&bcdev->full_cut_lock);
+}
+
+static ssize_t full_cut_en_store(const struct class *c,
+				const struct class_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+						battery_class);
+	bool enabled;
+
+	if (kstrtobool(buf, &enabled))
+		return -EINVAL;
+
+	mutex_lock(&bcdev->full_cut_lock);
+	bcdev->full_cut_en = enabled;
+	mutex_unlock(&bcdev->full_cut_lock);
+
+	schedule_delayed_work(&bcdev->full_cut_work, 0);
+	return count;
+}
+
+static ssize_t full_cut_en_show(const struct class *c,
+				const struct class_attribute *attr, char *buf)
+{
+	struct battery_chg_dev *bcdev = container_of(c, struct battery_chg_dev,
+						battery_class);
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", bcdev->full_cut_en);
+}
+static CLASS_ATTR_RW(full_cut_en);
+
 static ssize_t charging_enabled_store(const struct class *c,
 				const struct class_attribute *attr,
 				const char *buf, size_t count)
@@ -2136,7 +2243,10 @@ static ssize_t charging_enabled_store(const struct class *c,
 	if (kstrtobool(buf, &enabled))
 		return -EINVAL;
 
+	mutex_lock(&bcdev->full_cut_lock);
+	bcdev->full_cut_active = false;
 	rc = qti_set_bypass_charging(bcdev, !enabled);
+	mutex_unlock(&bcdev->full_cut_lock);
 	return rc < 0 ? rc : count;
 }
 
@@ -2162,7 +2272,10 @@ static ssize_t bypass_chg_store(const struct class *c,
 	if (kstrtobool(buf, &bypass))
 		return -EINVAL;
 
+	mutex_lock(&bcdev->full_cut_lock);
+	bcdev->full_cut_active = false;
 	rc = qti_set_bypass_charging(bcdev, bypass);
+	mutex_unlock(&bcdev->full_cut_lock);
 	return rc < 0 ? rc : count;
 }
 
@@ -2189,7 +2302,10 @@ static ssize_t dev_charging_enabled_store(struct device *dev,
 	if (kstrtobool(buf, &enabled))
 		return -EINVAL;
 
+	mutex_lock(&bcdev->full_cut_lock);
+	bcdev->full_cut_active = false;
 	rc = qti_set_bypass_charging(bcdev, !enabled);
+	mutex_unlock(&bcdev->full_cut_lock);
 	return rc < 0 ? rc : count;
 }
 
@@ -4722,6 +4838,7 @@ static struct attribute *battery_class_attrs[] = {
 	&class_attr_restrict_chg.attr,
 	&class_attr_charging_enabled.attr,
 	&class_attr_bypass_chg.attr,
+	&class_attr_full_cut_en.attr,
 	&class_attr_restrict_cur.attr,
 	&class_attr_usb_real_type.attr,
 	&class_attr_usb_typec_compliant.attr,
@@ -5239,6 +5356,7 @@ static int battery_chg_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	mutex_init(&bcdev->rw_lock);
+	mutex_init(&bcdev->full_cut_lock);
 	init_rwsem(&bcdev->state_sem);
 	init_completion(&bcdev->ack);
 	init_completion(&bcdev->fw_buf_ack);
@@ -5248,6 +5366,7 @@ static int battery_chg_probe(struct platform_device *pdev)
 	INIT_DELAYED_WORK(&bcdev->lpd_detection_work, battery_chg_lpd_detection_work);
 	INIT_WORK(&bcdev->battery_check_work, battery_chg_check_status_work);
 	INIT_DELAYED_WORK( &bcdev->xm_prop_change_work, generate_xm_charge_uvent);
+	INIT_DELAYED_WORK(&bcdev->full_cut_work, battery_chg_full_cut_work);
 
 	bcdev->dev = dev;
 	bcdev->lpd_status = 0;
@@ -5314,6 +5433,8 @@ static int battery_chg_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, bcdev);
 	bcdev->fake_soc = -EINVAL;
 	bcdev->charging_enabled = true;
+	bcdev->full_cut_en = true;
+	bcdev->full_cut_active = false;
 	rc = battery_chg_init_psy(bcdev);
 	if (rc < 0)
 		goto error;
@@ -5361,6 +5482,7 @@ error:
 	cancel_work_sync(&bcdev->battery_check_work);
 	cancel_delayed_work_sync(&bcdev->lpd_detection_work);
 	cancel_delayed_work_sync(&bcdev->xm_prop_change_work);
+	cancel_delayed_work_sync(&bcdev->full_cut_work);
 	g_bcdev = NULL;
 	complete(&bcdev->ack);
 	unregister_reboot_notifier(&bcdev->reboot_notifier);
@@ -5391,6 +5513,7 @@ static int battery_chg_remove(struct platform_device *pdev)
 	cancel_work_sync(&bcdev->battery_check_work);
 	cancel_delayed_work_sync(&bcdev->lpd_detection_work);
 	cancel_delayed_work_sync(&bcdev->xm_prop_change_work);
+	cancel_delayed_work_sync(&bcdev->full_cut_work);
 	g_bcdev = NULL;
 	unregister_reboot_notifier(&bcdev->reboot_notifier);
 
