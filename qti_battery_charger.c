@@ -433,6 +433,7 @@ struct battery_chg_dev {
 	struct delayed_work		full_cut_work;
 	bool				full_cut_en;
 	bool				full_cut_active;
+	bool				wls_adap_type_unsupported;
 	u8				chg_ctrl_start_thr;
 	u8				chg_ctrl_end_thr;
 	bool				chg_ctrl_en;
@@ -2683,7 +2684,14 @@ static ssize_t wireless_type_show(const struct class *c,
 	struct psy_state *pst = &bcdev->psy_list[PSY_TYPE_WLS];
 	int rc;
 
+	if (bcdev->wls_adap_type_unsupported)
+		return scnprintf(buf, PAGE_SIZE, "Unknown\n");
+
 	rc = read_property_id(bcdev, pst, WLS_ADAP_TYPE);
+	if (rc == -ENODATA) {
+		bcdev->wls_adap_type_unsupported = true;
+		return scnprintf(buf, PAGE_SIZE, "Unknown\n");
+	}
 	if (rc < 0)
 		return rc;
 
@@ -5433,7 +5441,7 @@ static int battery_chg_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, bcdev);
 	bcdev->fake_soc = -EINVAL;
 	bcdev->charging_enabled = true;
-	bcdev->full_cut_en = true;
+	bcdev->full_cut_en = false;
 	bcdev->full_cut_active = false;
 	rc = battery_chg_init_psy(bcdev);
 	if (rc < 0)
